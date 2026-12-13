@@ -27,7 +27,7 @@
 {% if settings.kill_switch %}<div class="banner danger">Kill switch is ON. The agent sends nothing automatically. <form method="post" action="/kill" class="inline"><input type="hidden" name="on" value="0"><button>Turn off</button></form></div>{% endif %}
 {% if flash %}<div class="banner">{{ flash }}</div>{% endif %}
 <main>{% block body %}{% endblock %}</main>
-<footer>Version {{ version }} · Mode: {{ settings.mode }} · Replies to: {{ 'everyone' if settings.audience == 'everyone' else 'test numbers only' }}
+<footer>Version {{ version }} · Replies to: {{ 'everyone' if settings.audience == 'everyone' else 'test numbers only' }}
   <form method="post" action="/logout" class="inline"><button class="link">Log out</button></form></footer>
 <script src="/static/app.js?v={{ version }}"></script>
 </body>

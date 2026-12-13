@@ -169,3 +169,24 @@ def test_keys_page_never_shows_values(monkeypatch):
         assert config.get("HEYGEN_API_KEY") == "hg-secret-value"
         assert "hg-secret-value" not in client.get("/keys").text
         assert "sk-test" not in client.get("/keys").text
+
+
+def test_unverified_price_is_not_sent(monkeypatch):
+    with db.connect() as c:
+        c.execute("INSERT INTO products(id,name,category,min_rate,status,updated_at) VALUES('p1','Nickel strip','Nickel',120,'active',?)", (db.iso(),))
+    assert brain.unverified_prices("Price is Rs 120 per kg") == []
+    assert brain.unverified_prices("Only ₹99 today") == ["₹99"]
+    monkeypatch.setattr(brain, "draft_reply", fake_brain(reply="Special price Rs 95 for you"))
+    sent = []
+
+    async def fake_send(phone, text):
+        sent.append(text)
+        return True, "", ""
+
+    async def noop(*a, **k):
+        return None
+    monkeypatch.setattr(whatsapp, "send_text", fake_send)
+    monkeypatch.setattr(whatsapp, "mark_read", noop)
+    db.set_setting("allowlist", ["919999900001"])
+    run(replies.handle_inbound(whatsapp.parse(payload(wa_id="pr1"))[0]))
+    assert sent == [replies.SAFE_PRICE_REPLY]

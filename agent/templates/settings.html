@@ -1,9 +1,7 @@
 {% extends "base.html" %}{% block body %}
 <form method="post" action="/settings" class="card">
   <h2>How the agent replies</h2>
-  <label>Mode <select name="mode">
-    <option value="approval" {{ 'selected' if settings.mode == 'approval' }}>Approval: every reply waits for you</option>
-    <option value="auto" {{ 'selected' if settings.mode == 'auto' }}>Auto: send by itself (anything needing you still waits)</option></select></label>
+  <p class="muted">The agent replies by itself within seconds. It never quotes a price that is not in Zoho, hands over complaints and unknown questions to you with an alert, and stops for STOP, Take over and the kill switch.</p>
   <label>Who can get replies <select name="audience">
     <option value="allowlist" {{ 'selected' if settings.audience == 'allowlist' }}>Only the test numbers below</option>
     <option value="everyone" {{ 'selected' if settings.audience == 'everyone' }}>Everyone who messages us</option></select></label>

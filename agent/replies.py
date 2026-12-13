@@ -7,7 +7,9 @@ import logging
 from . import brain, db, guard, whatsapp
 
 log = logging.getLogger("agent.replies")
-DEBOUNCE_SECONDS = 8.0
+DEBOUNCE_SECONDS = 6.0
+SAFE_PRICE_REPLY = ("Thanks for asking! Our team will confirm the exact price for you shortly. "
+                    "Could you share the quantity you need?")
 
 
 async def handle_inbound(msg: whatsapp.Inbound) -> None:
@@ -66,13 +68,21 @@ async def respond(phone: str) -> None:
         return
 
     meta = {k: result[k] for k in ("intent", "lead_score", "needs_human", "usage")}
+    bad_prices = brain.unverified_prices(reply)
+    if bad_prices:
+        # Never quote a price that is not in Zoho or the knowledge base: send a safe reply, keep the draft for review.
+        db.add_message(phone, "out", reply, "rejected", "agent",
+                       meta={**meta, "hold_reason": f"price not in Zoho: {', '.join(bad_prices)}"})
+        db.notify("alert", f"{who} asked about price; draft quoted unverified {', '.join(bad_prices)}. Sent a safe reply instead.",
+                  f"/chats/{phone}")
+        reply = SAFE_PRICE_REPLY
     allowed, reason = guard.can_send(phone)
-    if s["mode"] == "auto" and allowed and not result["needs_human"]:
-        mid = db.add_message(phone, "out", reply, "pending", "agent", meta=meta)
-        await send(mid)
-        return
     mid = db.add_message(phone, "out", reply, "pending", "agent", meta={**meta, "hold_reason": reason})
-    db.notify("approval", f"Reply to {who} waiting for approval", f"/chats/{phone}#m{mid}")
+    if allowed:
+        await send(mid)
+    else:
+        db.log("guard", f"Reply to {phone} not sent: {reason}")
+        db.notify("approval", f"Reply to {who} not sent ({reason}). Send it by hand if you want.", f"/chats/{phone}#m{mid}")
 
 
 async def send(mid: int, *, manual: bool = False, edited_text: str | None = None) -> tuple[bool, str]:

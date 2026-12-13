@@ -84,7 +84,6 @@ CREATE TABLE IF NOT EXISTS notifications (
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "kill_switch": False,          # stop all automatic sending
-    "mode": "approval",            # approval | auto
     "audience": "allowlist",       # allowlist | everyone
     "allowlist": [],               # phone numbers in international form, digits only
     "max_replies_per_number_per_day": 15,
