@@ -22,6 +22,7 @@ if ! swapon --show | grep -q /swapfile; then
 fi
 
 echo "== user and folders"
+git config --global --get-all safe.directory | grep -qx /opt/arambhika/app || git config --global --add safe.directory /opt/arambhika/app
 id arambhika >/dev/null 2>&1 || useradd --system --home /opt/arambhika --shell /usr/sbin/nologin arambhika
 mkdir -p /opt/arambhika "$DATA"
 if [ ! -d "$APP/.git" ]; then

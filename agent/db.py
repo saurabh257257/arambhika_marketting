@@ -95,7 +95,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "store_product_url": "https://www.arambhika.com/products/",
     "zoho_org_id": "60084267850",
     "zoho_domain": "in",
-    "setup_done": False,
+    "video_daily": False,          # make a script every day at video_time
+    "video_time": "10:00",
+    "video_mode": "approval",      # approval | auto
+    "video_language": "Hinglish (Hindi in Latin letters mixed with English)",
+    "heygen_avatar_id": "",
+    "heygen_voice_id": "",
+    "video_background": "#0f766e",
+    "youtube_privacy": "public",
     "password_hash": "",
 }
 

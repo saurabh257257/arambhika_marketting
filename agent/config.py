@@ -28,6 +28,9 @@ KEYS: list[tuple[str, str, str]] = [
     ("ZOHO_CLIENT_SECRET", "Zoho client secret", "api-console.zoho.in > Self Client"),
     ("ZOHO_REFRESH_TOKEN", "Zoho refresh token", "Made for you from a Self Client grant code (below)"),
     ("HEYGEN_API_KEY", "HeyGen API key", "HeyGen > Settings > API"),
+    ("YOUTUBE_CLIENT_ID", "YouTube OAuth client ID", "From youtube\\client_secret.json (Desktop client)"),
+    ("YOUTUBE_CLIENT_SECRET", "YouTube OAuth client secret", "From youtube\\client_secret.json"),
+    ("YOUTUBE_REFRESH_TOKEN", "YouTube refresh token", "From youtube\\token.json after signing in with upload, readonly and force-ssl scopes"),
 ]
 SECRET_NAMES = {k for k, _, _ in KEYS} | {"SESSION_SECRET", "WA_VERIFY_TOKEN"}
 

@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import auth, brain, config, db, guard, replies, whatsapp, zoho
+from . import auth, brain, config, db, guard, replies, video, whatsapp, youtube, zoho
 
 log = logging.getLogger("agent")
 HERE = Path(__file__).parent
@@ -61,15 +61,32 @@ async def _product_loop() -> None:
         await asyncio.sleep(6 * 3600)
 
 
+async def _video_loop() -> None:
+    await asyncio.sleep(20)
+    n = 0
+    while True:
+        try:
+            await video.daily_tick()
+            if n % 360 == 0 and config.is_set("YOUTUBE_REFRESH_TOKEN"):
+                await video.refresh_stats()
+        except Exception as e:
+            log.exception("video loop")
+            db.log("error", f"Video loop: {e}")
+        n += 1
+        await asyncio.sleep(60)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     config.load()
     config.ensure_generated()
     db.init()
-    task = asyncio.create_task(_product_loop())
+    video.init()
+    tasks = [asyncio.create_task(_product_loop()), asyncio.create_task(_video_loop())]
     db.log("system", f"Agent started (version {VERSION})")
     yield
-    task.cancel()
+    for t in tasks:
+        t.cancel()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -219,7 +236,8 @@ async def overview(request: Request):
         }
         leads = c.execute("SELECT * FROM contacts WHERE lead_score>=? ORDER BY last_message_at DESC LIMIT 5",
                           (db.get_setting("hot_lead_score"),)).fetchall()
-    missing = [label for name, label, _ in config.KEYS if name != "HEYGEN_API_KEY" and not config.is_set(name)]
+    missing = [label for name, label, _ in config.KEYS
+               if not name.startswith(("HEYGEN", "YOUTUBE")) and not config.is_set(name)]
     return render(request, "overview.html", notes=notes, stats=stats, leads=leads, missing=missing)
 
 
@@ -402,11 +420,125 @@ async def products_sync():
         return back("/products", f"Sync failed: {e}")
 
 
-# ----- videos (phase 2) -----
+# ----- videos -----
 
 @app.get("/videos", response_class=HTMLResponse)
 async def videos(request: Request):
-    return render(request, "videos.html")
+    with db.connect() as c:
+        rows = c.execute("SELECT * FROM videos ORDER BY id DESC LIMIT 60").fetchall()
+    return render(request, "videos.html", rows=rows, heygen=config.is_set("HEYGEN_API_KEY"),
+                  yt=config.is_set("YOUTUBE_REFRESH_TOKEN"))
+
+
+@app.post("/videos/new")
+async def video_new():
+    try:
+        vid = await video.make_script()
+        return back(f"/videos#v{vid}", "Script written. Read it, edit if needed, then approve.")
+    except Exception as e:
+        return back("/videos", f"Could not write a script: {e}")
+
+
+@app.post("/videos/{vid}/script")
+async def video_script(vid: int, title: str = Form(...), script: str = Form(...), description: str = Form(...),
+                       tags: str = Form(""), action: str = Form("save")):
+    v = video.get(vid)
+    if not v or v["status"] not in ("script_ready", "failed"):
+        return back("/videos", "This video can't be changed now")
+    video.update(vid, title=title.strip(), script=script.strip(), description=description.strip(),
+                 tags=json.dumps([t.strip() for t in tags.split(",") if t.strip()]))
+    if action == "reject":
+        video.update(vid, status="rejected")
+        return back("/videos", "Script rejected")
+    if action == "render":
+        _spawn(video.render(vid))
+        return back(f"/videos#v{vid}", "Sent to HeyGen. You'll get an alert when the video is ready (a few minutes).")
+    return back(f"/videos#v{vid}", "Saved")
+
+
+@app.post("/videos/{vid}/publish")
+async def video_publish(vid: int):
+    _spawn(video.publish(vid))
+    return back(f"/videos#v{vid}", "Uploading to YouTube. You'll get an alert when it's posted.")
+
+
+@app.post("/videos/{vid}/reject")
+async def video_reject(vid: int):
+    video.update(vid, status="rejected")
+    return back("/videos", "Video rejected, nothing posted")
+
+
+@app.get("/videos/setup", response_class=HTMLResponse)
+async def video_setup(request: Request):
+    try:
+        avatars, voices = await video.heygen_choices()
+        err = ""
+    except Exception as e:
+        avatars, voices, err = [], [], str(e)
+    return render(request, "video_setup.html", avatars=avatars, voices=voices, err=err)
+
+
+@app.post("/videos/setup")
+async def video_setup_save(heygen_avatar_id: str = Form(""), heygen_voice_id: str = Form(""),
+                           video_daily: str = Form("0"), video_time: str = Form("10:00"),
+                           video_mode: str = Form("approval"), video_language: str = Form(...),
+                           video_background: str = Form("#0f766e"), youtube_privacy: str = Form("public")):
+    values = {"heygen_avatar_id": heygen_avatar_id.strip(), "heygen_voice_id": heygen_voice_id.strip(),
+              "video_daily": video_daily == "1", "video_time": video_time if len(video_time) == 5 else "10:00",
+              "video_mode": "auto" if video_mode == "auto" else "approval", "video_language": video_language.strip(),
+              "video_background": video_background, "youtube_privacy": youtube_privacy
+              if youtube_privacy in ("public", "unlisted", "private") else "public"}
+    for k, v in values.items():
+        db.set_setting(k, v)
+    db.log("video", f"Video settings saved: daily={values['video_daily']} at {values['video_time']}, mode={values['video_mode']}")
+    return back("/videos", "Video settings saved")
+
+
+# ----- YouTube stats and comments -----
+
+@app.get("/youtube", response_class=HTMLResponse)
+async def youtube_page(request: Request, v: str = ""):
+    with db.connect() as c:
+        rows = c.execute("SELECT * FROM videos WHERE youtube_id!='' ORDER BY id DESC LIMIT 30").fetchall()
+    comments, err = [], ""
+    if v:
+        try:
+            comments = await youtube.comments(v)
+        except Exception as e:
+            err = str(e)
+    return render(request, "youtube.html", rows=rows, comments=comments, current=v, err=err,
+                  draft_for=request.query_params.get("cid", ""), draft=request.query_params.get("draft", ""))
+
+
+@app.post("/youtube/stats")
+async def youtube_stats():
+    try:
+        await video.refresh_stats()
+        return back("/youtube", "Stats updated")
+    except Exception as e:
+        return back("/youtube", f"Could not get stats: {e}")
+
+
+@app.post("/youtube/draft")
+async def youtube_draft(request: Request, v: str = Form(...), cid: str = Form(...), text: str = Form(...)):
+    try:
+        r = await brain.draft_reply(None, f"A viewer commented on our YouTube Short: {text}\n"
+                                          "Write a short friendly public reply (1-2 lines).")
+        draft = r["reply"]
+    except Exception as e:
+        return back(f"/youtube?v={v}", f"Could not draft: {e}")
+    from urllib.parse import quote
+    return RedirectResponse(f"/youtube?v={v}&cid={cid}&draft={quote(draft)}#c{cid}", status_code=303)
+
+
+@app.post("/youtube/reply")
+async def youtube_reply(v: str = Form(...), cid: str = Form(...), text: str = Form(...)):
+    try:
+        await youtube.reply(cid, text.strip())
+        db.log("video", f"Replied to YouTube comment {cid}: {text[:100]}")
+        return back(f"/youtube?v={v}", "Reply posted")
+    except Exception as e:
+        return back(f"/youtube?v={v}", f"Reply failed: {e}")
 
 
 # ----- activity -----
