@@ -5,7 +5,7 @@ set -uo pipefail
 APP=/opt/arambhika/app
 API=https://api.github.com/repos/saurabh257257/arambhika_marketting
 cd "$APP" || exit 1
-git config --global --get-all safe.directory | grep -qx "$APP" || git config --global --add safe.directory "$APP"
+git config --system --get-all safe.directory | grep -qx "$APP" || git config --system --add safe.directory "$APP"
 git fetch -q origin "$BRANCH" || exit 0
 NEW=$(git rev-parse "origin/$BRANCH")
 OLD=$(git rev-parse HEAD)
