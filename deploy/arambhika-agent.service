@@ -1,0 +1,21 @@
+[Unit]
+Description=Arambhika marketing agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=arambhika
+Group=arambhika
+WorkingDirectory=/opt/arambhika/app
+Environment=AGENT_ENV_FILE=/etc/arambhika/agent.env
+Environment=AGENT_DATA_DIR=/var/lib/arambhika
+ExecStart=/opt/arambhika/venv/bin/python -m agent.main
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/etc/arambhika /var/lib/arambhika
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

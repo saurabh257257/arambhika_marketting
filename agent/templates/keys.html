@@ -1,0 +1,28 @@
+{% extends "base.html" %}{% block body %}
+<p class="muted">Keys are saved only on this server. They are never shown again here; paste a new value to replace one.</p>
+<form method="post" action="/keys" class="card" autocomplete="off">
+  <h2>Keys</h2>
+  {% for name, label, help, is_set in keys %}
+  <label>{{ label }} {% if is_set %}<span class="tag ok">set</span>{% else %}<span class="tag warn">missing</span>{% endif %}
+    <input type="password" name="{{ name }}" placeholder="{{ 'paste to replace' if is_set else 'paste here' }}" autocomplete="new-password">
+    <small class="muted">{{ help }}</small></label>
+  {% endfor %}
+  <button class="primary">Save keys</button>
+</form>
+<section class="card">
+  <h2>Connect Zoho</h2>
+  <ol class="small"><li>Open api-console.zoho.in → Add Client → Self Client. Put the client ID and secret above and save.</li>
+  <li>In Self Client → Generate Code, scope <code>ZohoCommerce.items.READ</code>, time 10 minutes, any description.</li>
+  <li>Paste the code here within 10 minutes.</li></ol>
+  <form method="post" action="/keys/zoho-code" class="row"><input name="code" placeholder="1000.xxxx grant code" required><button class="primary">Connect</button></form>
+</section>
+<section class="card">
+  <h2>WhatsApp webhook (for Meta)</h2>
+  <p>Callback URL: <code>{{ webhook_url }}</code></p>
+  <p>Verify token: <code>{{ verify_token }}</code></p>
+</section>
+<section class="card row">
+  <form method="post" action="/keys/test/claude"><button>Test Claude</button></form>
+  <form method="post" action="/keys/test/zoho"><button>Test Zoho</button></form>
+</section>
+{% endblock %}

@@ -1,0 +1,6 @@
+[Unit]
+Description=Arambhika agent auto-update
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/arambhika-update

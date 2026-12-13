@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Arambhika Agent{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css?v={{ version }}">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">Arambhika <span>Agent</span></a>
+  <nav>
+    <a href="/" class="{{ 'on' if request.url.path == '/' }}">Home</a>
+    <a href="/chats" class="{{ 'on' if request.url.path.startswith('/chats') }}">Chats</a>
+    <a href="/approvals" class="{{ 'on' if request.url.path.startswith('/approvals') }}">Approvals{% if pending %} <b class="pill" id="pending-pill">{{ pending }}</b>{% endif %}</a>
+    <a href="/leads" class="{{ 'on' if request.url.path.startswith('/leads') }}">Leads</a>
+    <a href="/kb" class="{{ 'on' if request.url.path.startswith('/kb') }}">Knowledge</a>
+    <a href="/products" class="{{ 'on' if request.url.path.startswith('/products') }}">Products</a>
+    <a href="/videos" class="{{ 'on' if request.url.path.startswith('/videos') }}">Videos</a>
+    <a href="/youtube" class="{{ 'on' if request.url.path.startswith('/youtube') }}">YouTube</a>
+    <a href="/activity" class="{{ 'on' if request.url.path.startswith('/activity') }}">Activity</a>
+    <a href="/settings" class="{{ 'on' if request.url.path.startswith('/settings') }}">Settings</a>
+    <a href="/keys" class="{{ 'on' if request.url.path.startswith('/keys') }}">Keys</a>
+  </nav>
+  <a class="bell" href="/" title="Notifications">🔔<b class="pill" id="bell-count" {% if not unseen %}hidden{% endif %}>{{ unseen }}</b></a>
+</header>
+{% if settings.kill_switch %}<div class="banner danger">Kill switch is ON. The agent sends nothing automatically. <form method="post" action="/kill" class="inline"><input type="hidden" name="on" value="0"><button>Turn off</button></form></div>{% endif %}
+{% if flash %}<div class="banner">{{ flash }}</div>{% endif %}
+<main>{% block body %}{% endblock %}</main>
+<footer>Version {{ version }} · Mode: {{ settings.mode }} · Replies to: {{ 'everyone' if settings.audience == 'everyone' else 'test numbers only' }}
+  <form method="post" action="/logout" class="inline"><button class="link">Log out</button></form></footer>
+<script src="/static/app.js?v={{ version }}"></script>
+</body>
+</html>

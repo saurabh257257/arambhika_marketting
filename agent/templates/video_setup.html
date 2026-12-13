@@ -1,0 +1,22 @@
+{% extends "base.html" %}{% block body %}
+<form method="post" action="/videos/setup" class="card">
+  <h2>Video settings</h2>
+  {% if err %}<p class="error">HeyGen: {{ err }}</p>{% endif %}
+  <label>Make a video script every day <select name="video_daily"><option value="0">Off</option><option value="1" {{ 'selected' if settings.video_daily }}>On</option></select></label>
+  <label>At (India time) <input type="time" name="video_time" value="{{ settings.video_time }}"></label>
+  <label>Mode <select name="video_mode"><option value="approval">Approval: script and video wait for you</option>
+    <option value="auto" {{ 'selected' if settings.video_mode == 'auto' }}>Auto: make and post by itself</option></select></label>
+  <label>Language <input name="video_language" value="{{ settings.video_language }}"></label>
+  <label>YouTube visibility <select name="youtube_privacy">{% for p in ['public','unlisted','private'] %}<option {{ 'selected' if settings.youtube_privacy == p }}>{{ p }}</option>{% endfor %}</select></label>
+  <label>Background colour <input type="color" name="video_background" value="{{ settings.video_background }}"></label>
+  <label>HeyGen avatar {% if avatars %}<select name="heygen_avatar_id"><option value="">choose…</option>
+    {% for a in avatars %}<option value="{{ a.id }}" {{ 'selected' if settings.heygen_avatar_id == a.id }}>{{ a.name }}</option>{% endfor %}</select>
+    {% else %}<input name="heygen_avatar_id" value="{{ settings.heygen_avatar_id }}" placeholder="avatar id">{% endif %}</label>
+  <label>HeyGen voice {% if voices %}<select name="heygen_voice_id"><option value="">choose…</option>
+    {% for v in voices %}<option value="{{ v.id }}" {{ 'selected' if settings.heygen_voice_id == v.id }}>{{ v.language }} · {{ v.name }} · {{ v.gender }}</option>{% endfor %}</select>
+    {% else %}<input name="heygen_voice_id" value="{{ settings.heygen_voice_id }}" placeholder="voice id">{% endif %}</label>
+  <button class="primary">Save</button>
+</form>
+{% if avatars %}<details class="card"><summary>See avatars</summary><div class="row">
+{% for a in avatars[:60] %}<figure style="width:110px;margin:4px"><img src="{{ a.image }}" alt="" loading="lazy" style="width:110px;border-radius:8px"><figcaption class="small">{{ a.name }}</figcaption></figure>{% endfor %}</div></details>{% endif %}
+{% endblock %}

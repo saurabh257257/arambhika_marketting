@@ -1,0 +1,171 @@
+import asyncio
+import hashlib
+import hmac
+import json
+
+from fastapi.testclient import TestClient
+
+from agent import auth, brain, config, db, guard, replies, whatsapp
+
+
+def payload(text="Hi, price of 18650 cells?", wa_id="wamid.1", sender="919999900001"):
+    return {"entry": [{"changes": [{"value": {
+        "metadata": {"phone_number_id": "111"},
+        "contacts": [{"wa_id": sender, "profile": {"name": "Ravi"}}],
+        "messages": [{"from": sender, "id": wa_id, "type": "text", "text": {"body": text}}]}}]}]}
+
+
+def sign(body: bytes) -> str:
+    return "sha256=" + hmac.new(b"testsecret", body, hashlib.sha256).hexdigest()
+
+
+def test_signature():
+    body = b'{"a":1}'
+    assert whatsapp.valid_signature(body, sign(body))
+    assert not whatsapp.valid_signature(body, "sha256=bad")
+    assert not whatsapp.valid_signature(body, None)
+
+
+def test_parse_skips_other_numbers():
+    p = payload()
+    assert len(whatsapp.parse(p)) == 1
+    p["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] = "222"
+    assert whatsapp.parse(p) == []
+
+
+def test_normalize_phone():
+    assert guard.normalize_phone("+91 98765-43210") == "919876543210"
+    assert guard.normalize_phone("9876543210") == "919876543210"
+
+
+def fake_brain(reply="Yes, we have 18650 cells.", score=80, needs_human=False):
+    async def _draft(phone, test_question=None):
+        return {"reply": reply, "intent": "price", "lead_score": score, "lead_reason": "asked price",
+                "needs_human": needs_human, "customer_name": "", "summary": "Wants 18650 cells", "usage": {}}
+    return _draft
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_inbound_creates_pending_draft_and_lead(monkeypatch):
+    monkeypatch.setattr(brain, "draft_reply", fake_brain())
+    sent = []
+
+    async def fake_send(phone, text):
+        sent.append((phone, text))
+        return True, "wamid.out", ""
+
+    async def noop(*a, **k):
+        return None
+    monkeypatch.setattr(whatsapp, "send_text", fake_send)
+    monkeypatch.setattr(whatsapp, "mark_read", noop)
+    msg = whatsapp.parse(payload())[0]
+    run(replies.handle_inbound(msg))
+    run(replies.handle_inbound(msg))  # duplicate webhook is ignored
+    rows = db.history("919999900001")
+    assert [r["direction"] for r in rows] == ["in", "out"]
+    assert rows[1]["status"] == "pending"
+    assert sent == []  # approval mode: nothing sent
+    assert db.get_contact("919999900001")["lead_score"] == 80
+    with db.connect() as c:
+        levels = {r["level"] for r in c.execute("SELECT level FROM notifications")}
+    assert {"lead", "approval"} <= levels
+
+    # Approving is blocked while the number is not on the test list
+    ok, reason = run(replies.send(rows[1]["id"], manual=True))
+    assert not ok and "test list" in reason
+    db.set_setting("allowlist", ["919999900001"])
+    ok, _ = run(replies.send(rows[1]["id"], manual=True))
+    assert ok and sent == [("919999900001", "Yes, we have 18650 cells.")]
+
+
+def test_auto_mode_sends_and_respects_kill_switch(monkeypatch):
+    monkeypatch.setattr(brain, "draft_reply", fake_brain())
+    sent = []
+
+    async def fake_send(phone, text):
+        sent.append(text)
+        return True, "", ""
+
+    async def noop(*a, **k):
+        return None
+    monkeypatch.setattr(whatsapp, "send_text", fake_send)
+    monkeypatch.setattr(whatsapp, "mark_read", noop)
+    db.set_setting("mode", "auto")
+    db.set_setting("allowlist", ["919999900001"])
+    run(replies.handle_inbound(whatsapp.parse(payload(wa_id="a1"))[0]))
+    assert len(sent) == 1
+    db.set_setting("kill_switch", True)
+    run(replies.handle_inbound(whatsapp.parse(payload(wa_id="a2"))[0]))
+    assert len(sent) == 1
+    assert db.history("919999900001")[-1]["status"] == "pending"
+
+
+def test_stop_opts_out(monkeypatch):
+    async def noop(*a, **k):
+        return None
+    monkeypatch.setattr(whatsapp, "mark_read", noop)
+    run(replies.handle_inbound(whatsapp.parse(payload(text="STOP", wa_id="s1"))[0]))
+    assert db.get_contact("919999900001")["opted_out"] == 1
+    ok, reason = guard.can_send("919999900001", manual=True)
+    assert not ok and "STOP" in reason
+
+
+def test_build_messages_merges_and_starts_with_user():
+    db.upsert_contact("91888")
+    db.add_message("91888", "out", "Hello from us", "sent", "agent")
+    db.add_message("91888", "in", "hi", "received", "customer", wa_id="x1")
+    db.add_message("91888", "in", "price?", "received", "customer", wa_id="x2")
+    db.add_message("91888", "out", "draft", "pending", "agent")
+    msgs = brain.build_messages("91888")
+    assert msgs == [{"role": "user", "content": "hi\nprice?"}]
+
+
+def test_dashboard_login_flow(monkeypatch):
+    from agent import web
+    monkeypatch.setattr(auth, "setup_code_ok", lambda code: code == "GOOD")
+    with TestClient(web.app, base_url="https://testserver") as client:
+        r = client.get("/", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/setup"
+        r = client.post("/setup", data={"code": "BAD", "password": "abcdefghij", "password2": "abcdefghij"})
+        assert r.status_code == 400
+        r = client.post("/setup", data={"code": "GOOD", "password": "abcdefghij", "password2": "abcdefghij"})
+        assert r.status_code == 200 and "Welcome" in r.text
+        for page in ["/", "/chats", "/approvals", "/leads", "/kb", "/products", "/videos", "/videos/setup", "/youtube", "/activity", "/settings", "/keys"]:
+            assert client.get(page).status_code == 200, page
+        client.post("/logout")
+        client.cookies.clear()
+        assert client.get("/kb", follow_redirects=False).status_code == 303
+        assert client.post("/login", data={"password": "wrong"}).status_code == 401
+        assert client.post("/login", data={"password": "abcdefghij"}).status_code == 200
+
+
+def test_webhook_requires_signature(monkeypatch):
+    from agent import web
+    seen = []
+
+    async def fake_handle(msg):
+        seen.append(msg.text)
+    monkeypatch.setattr(replies, "handle_inbound", fake_handle)
+    with TestClient(web.app) as client:
+        body = json.dumps(payload()).encode()
+        assert client.post("/webhook/whatsapp", content=body).status_code == 401
+        r = client.post("/webhook/whatsapp", content=body, headers={"X-Hub-Signature-256": sign(body)})
+        assert r.status_code == 200
+        token = config.get("WA_VERIFY_TOKEN")
+        r = client.get("/webhook/whatsapp", params={"hub.mode": "subscribe", "hub.verify_token": token, "hub.challenge": "42"})
+        assert r.text == "42"
+    assert seen == ["Hi, price of 18650 cells?"]
+
+
+def test_keys_page_never_shows_values(monkeypatch):
+    from agent import web
+    db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        client.post("/keys", data={"HEYGEN_API_KEY": "hg-secret-value"})
+        assert config.get("HEYGEN_API_KEY") == "hg-secret-value"
+        assert "hg-secret-value" not in client.get("/keys").text
+        assert "sk-test" not in client.get("/keys").text

@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block body %}
+<form class="row" method="get"><input name="q" value="{{ q }}" placeholder="Search name or number"><button>Search</button></form>
+<ul class="list">
+{% for c in rows %}<li><a href="/chats/{{ c.phone }}">
+  <b>{{ c.name or c.phone }}</b>{% if c.unread %} <span class="pill">{{ c.unread }}</span>{% endif %}
+  {% if c.pending_count %} <span class="tag approval">draft waiting</span>{% endif %}
+  {% if c.takeover %} <span class="tag">you</span>{% endif %}
+  {% if c.lead_score %} <span class="score">{{ c.lead_score }}</span>{% endif %}
+  <br><span class="muted">{{ (c.last_body or '')[:90] }}</span> <time>{{ c.last_message_at|local }}</time></a></li>
+{% else %}<li class="muted">No chats yet. Messages to the WhatsApp number will appear here.</li>{% endfor %}
+</ul>{% endblock %}

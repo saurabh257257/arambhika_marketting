@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% block body %}
+<div class="row between"><h2>YouTube @Arambhika-Noida</h2><form method="post" action="/youtube/stats"><button>Refresh stats</button></form></div>
+{% if err %}<p class="error">{{ err }}</p>{% endif %}
+<table><thead><tr><th>Video</th><th>Views</th><th>Likes</th><th>Comments</th><th></th></tr></thead><tbody>
+{% for v in rows %}{% set st = v.stats|fromjson %}<tr class="{{ 'hot' if v.youtube_id == current }}">
+<td><a href="https://youtube.com/shorts/{{ v.youtube_id }}" target="_blank" rel="noopener">{{ v.title }}</a><br><span class="muted small">{{ v.day }}</span></td>
+<td>{{ st.viewCount or 0 }}</td><td>{{ st.likeCount or 0 }}</td><td>{{ st.commentCount or 0 }}</td><td><a href="/youtube?v={{ v.youtube_id }}">Comments</a></td></tr>
+{% else %}<tr><td colspan="5" class="muted">No videos posted by the agent yet.</td></tr>{% endfor %}</tbody></table>
+{% if current %}
+<h2>Comments</h2>
+<p class="muted small">Replies are only posted when you press Post reply. The agent never comments or subscribes on other channels.</p>
+{% for c in comments %}<div class="card" id="c{{ c.id }}"><b>{{ c.author }}</b> <span class="muted small">{{ c.published[:10] }} · {{ c.replies }} replies</span><p>{{ c.text }}</p>
+  {% if draft_for == c.id %}
+  <form method="post" action="/youtube/reply"><input type="hidden" name="v" value="{{ current }}"><input type="hidden" name="cid" value="{{ c.id }}">
+    <textarea name="text" rows="2">{{ draft }}</textarea><button class="primary">Post reply</button></form>
+  {% else %}
+  <form method="post" action="/youtube/draft" class="row"><input type="hidden" name="v" value="{{ current }}"><input type="hidden" name="cid" value="{{ c.id }}"><input type="hidden" name="text" value="{{ c.text }}">
+    <button class="small">Draft a reply</button></form>
+  <form method="post" action="/youtube/reply"><input type="hidden" name="v" value="{{ current }}"><input type="hidden" name="cid" value="{{ c.id }}">
+    <div class="row"><input name="text" placeholder="Or type your reply" required><button class="small">Post reply</button></div></form>
+  {% endif %}</div>
+{% else %}<p class="muted">No comments.</p>{% endfor %}
+{% endif %}
+{% endblock %}

@@ -1,0 +1,41 @@
+{% extends "base.html" %}{% block body %}
+<div class="card">
+  <div class="row between">
+    <div><h2>{{ c.name or c.phone }}</h2><span class="muted">+{{ c.phone }}{% if c.opted_out %} · sent STOP{% endif %}</span></div>
+    <div class="row">
+      <form method="post" action="/chats/{{ c.phone }}/takeover"><input type="hidden" name="on" value="{{ 0 if c.takeover else 1 }}">
+        <button class="{{ 'primary' if c.takeover else '' }}">{{ 'Give back to agent' if c.takeover else 'Take over' }}</button></form>
+      <form method="post" action="/chats/{{ c.phone }}/redraft"><button>Draft reply</button></form>
+    </div>
+  </div>
+  {% if c.summary %}<p><span class="score">{{ c.lead_score }}</span> {{ c.summary }} <span class="muted">{{ c.lead_reason }}</span></p>{% endif %}
+  <form method="post" action="/chats/{{ c.phone }}/lead" class="row">
+    <select name="status">{% for s in ['new','talking','quoted','won','lost','not a lead'] %}<option {{ 'selected' if c.lead_status == s }}>{{ s }}</option>{% endfor %}</select>
+    <button class="small">Save lead status</button></form>
+</div>
+<div class="thread">
+{% for m in msgs %}
+  <div class="msg {{ m.direction }} {{ m.status }}" id="m{{ m.id }}">
+    {% if m.status in ['pending','blocked','failed'] and m.direction == 'out' %}
+      {% set meta = m.meta|fromjson %}
+      <form method="post" action="/messages/{{ m.id }}/approve">
+        <input type="hidden" name="next" value="/chats/{{ c.phone }}">
+        <textarea name="text" rows="4">{{ m.body }}</textarea>
+        <div class="row"><button class="primary">Approve &amp; send</button>
+          <button formaction="/messages/{{ m.id }}/reject" class="small">Reject</button>
+          <button formaction="/messages/{{ m.id }}/save-faq" class="small">Save as FAQ</button></div>
+      </form>
+      <small>{{ m.status }}{% if m.error %}: {{ m.error }}{% elif meta.hold_reason and meta.hold_reason != 'ok' %} ({{ meta.hold_reason }}){% endif %}</small>
+    {% else %}
+      <div class="body">{{ m.body }}</div>
+      <small>{{ m.author }} · {{ m.created_at|local }}{% if m.status not in ['received','sent'] %} · {{ m.status }}{% endif %}{% if m.error %}: {{ m.error }}{% endif %}</small>
+    {% endif %}
+  </div>
+{% endfor %}
+</div>
+<form method="post" action="/chats/{{ c.phone }}/send" class="card">
+  <textarea name="text" rows="3" placeholder="Type your own message" required></textarea>
+  <button class="primary" {{ 'disabled' if not can_send }}>Send as Arambhika</button>
+  {% if not can_send %}<p class="muted small">Can't send now: {{ reason }}</p>{% endif %}
+</form>
+{% endblock %}

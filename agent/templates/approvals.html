@@ -1,0 +1,15 @@
+{% extends "base.html" %}{% block body %}
+<h2>Replies waiting for you</h2>
+{% for m in rows %}
+<div class="card">
+  <p><a href="/chats/{{ m.phone }}"><b>{{ m.name or m.phone }}</b></a> {% if m.lead_score %}<span class="score">{{ m.lead_score }}</span>{% endif %} <time>{{ m.created_at|local }}</time>
+   <span class="tag">{{ m.status }}</span>{% if m.error %} <span class="muted">{{ m.error }}</span>{% endif %}</p>
+  <form method="post" action="/messages/{{ m.id }}/approve">
+    <textarea name="text" rows="4">{{ m.body }}</textarea>
+    <div class="row"><button class="primary">Approve &amp; send</button>
+      <button formaction="/messages/{{ m.id }}/reject" class="small">Reject</button>
+      <a class="small" href="/chats/{{ m.phone }}">Open chat</a></div>
+  </form>
+</div>
+{% else %}<p class="muted">Nothing waiting. 👍</p>{% endfor %}
+{% endblock %}

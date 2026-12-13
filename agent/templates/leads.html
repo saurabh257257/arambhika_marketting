@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block body %}
+<h2>Leads</h2>
+<table><thead><tr><th>Score</th><th>Who</th><th>What they want</th><th>Status</th><th>Last</th></tr></thead><tbody>
+{% for c in rows %}<tr class="{{ 'hot' if c.lead_score >= settings.hot_lead_score }}"><td><span class="score">{{ c.lead_score }}</span></td>
+<td><a href="/chats/{{ c.phone }}">{{ c.name or c.phone }}</a></td><td>{{ c.summary }}</td><td>{{ c.lead_status }}</td><td>{{ c.last_message_at|local }}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">No leads yet.</td></tr>{% endfor %}
+</tbody></table>{% endblock %}

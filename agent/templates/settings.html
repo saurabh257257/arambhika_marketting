@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% block body %}
+<form method="post" action="/settings" class="card">
+  <h2>How the agent replies</h2>
+  <label>Mode <select name="mode">
+    <option value="approval" {{ 'selected' if settings.mode == 'approval' }}>Approval: every reply waits for you</option>
+    <option value="auto" {{ 'selected' if settings.mode == 'auto' }}>Auto: send by itself (anything needing you still waits)</option></select></label>
+  <label>Who can get replies <select name="audience">
+    <option value="allowlist" {{ 'selected' if settings.audience == 'allowlist' }}>Only the test numbers below</option>
+    <option value="everyone" {{ 'selected' if settings.audience == 'everyone' }}>Everyone who messages us</option></select></label>
+  <label>Test numbers (one per line, with country code, e.g. 919876543210) <textarea name="allowlist" rows="3">{{ settings.allowlist|join('\n') }}</textarea></label>
+  <div class="grid2">
+  <label>Max replies per number per day <input type="number" name="max_replies_per_number_per_day" value="{{ settings.max_replies_per_number_per_day }}" min="0"></label>
+  <label>Max messages per day (all) <input type="number" name="max_sends_per_day" value="{{ settings.max_sends_per_day }}" min="0"></label>
+  <label>Hot lead score (alert at or above) <input type="number" name="hot_lead_score" value="{{ settings.hot_lead_score }}" min="1" max="100"></label>
+  <label>Claude model <input name="reply_model" value="{{ settings.reply_model }}"></label>
+  <label>Thinking effort <select name="reply_effort">{% for e in ['low','medium','high'] %}<option {{ 'selected' if settings.reply_effort == e }}>{{ e }}</option>{% endfor %}</select></label>
+  <label>Product link start <input name="store_product_url" value="{{ settings.store_product_url }}"></label>
+  </div>
+  <button class="primary">Save settings</button>
+</form>
+<form method="post" action="/settings/password" class="card">
+  <h2>Change password</h2>
+  <input type="password" name="current" placeholder="Current password" required>
+  <input type="password" name="password" placeholder="New password (10+)" minlength="10" required>
+  <input type="password" name="password2" placeholder="New password again" minlength="10" required>
+  <button>Change password</button>
+</form>{% endblock %}
