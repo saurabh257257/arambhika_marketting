@@ -558,13 +558,12 @@ async def settings_page(request: Request):
 
 
 @app.post("/settings")
-async def settings_save(mode: str = Form(...), audience: str = Form(...), allowlist: str = Form(""),
+async def settings_save(audience: str = Form(...), allowlist: str = Form(""),
                         max_replies_per_number_per_day: int = Form(...), max_sends_per_day: int = Form(...),
                         hot_lead_score: int = Form(...), reply_model: str = Form(...), reply_effort: str = Form(...),
                         store_product_url: str = Form(...)):
     numbers = [guard.normalize_phone(x) for x in allowlist.replace(",", "\n").splitlines() if x.strip()]
     values = {
-        "mode": mode if mode in ("approval", "auto") else "approval",
         "audience": audience if audience in ("allowlist", "everyone") else "allowlist",
         "allowlist": numbers,
         "max_replies_per_number_per_day": max(0, max_replies_per_number_per_day),
@@ -576,7 +575,7 @@ async def settings_save(mode: str = Form(...), audience: str = Form(...), allowl
     }
     for k, v in values.items():
         db.set_setting(k, v)
-    db.log("system", f"Settings saved: mode={values['mode']}, audience={values['audience']}, {len(numbers)} test numbers")
+    db.log("system", f"Settings saved: audience={values['audience']}, {len(numbers)} test numbers")
     return back("/settings", "Settings saved")
 
 
