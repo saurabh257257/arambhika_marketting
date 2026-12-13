@@ -26,6 +26,10 @@ git checkout -q -B "$BRANCH" "$NEW"
 chown -R arambhika:arambhika "$APP"
 sudo -u arambhika /opt/arambhika/venv/bin/pip install -q -r requirements.txt
 install -m 755 deploy/update.sh /usr/local/bin/arambhika-update
+for u in arambhika-agent.service arambhika-update.service arambhika-update.timer; do
+  cmp -s "deploy/$u" "/etc/systemd/system/$u" || install -m 644 "deploy/$u" /etc/systemd/system/
+done
+systemctl daemon-reload
 systemctl restart arambhika-agent
 for i in $(seq 1 20); do
   sleep 2

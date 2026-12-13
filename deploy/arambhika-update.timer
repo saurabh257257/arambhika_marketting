@@ -3,6 +3,7 @@ Description=Check for Arambhika agent updates every 5 minutes
 
 [Timer]
 OnBootSec=3min
+OnActiveSec=1min
 OnUnitActiveSec=5min
 
 [Install]
