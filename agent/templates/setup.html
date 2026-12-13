@@ -1,0 +1,8 @@
+{% extends "auth_base.html" %}{% block body %}
+<p>First time here. Enter the one-time setup code you were given, then choose your own password.</p>
+<form method="post" action="/setup">
+  <label>Setup code <input name="code" required autocomplete="off"></label>
+  <label>New password (10+ characters) <input type="password" name="password" minlength="10" autocomplete="new-password" required></label>
+  <label>Same password again <input type="password" name="password2" minlength="10" autocomplete="new-password" required></label>
+  <button class="primary">Save password</button>
+</form>{% endblock %}

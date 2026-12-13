@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block body %}
+<div class="row between"><h2>Products ({{ total }})</h2>
+<form method="post" action="/products/sync"><button>Sync from Zoho now</button></form></div>
+<form class="row" method="get"><input name="q" value="{{ q }}" placeholder="Search"><button>Search</button></form>
+<table><thead><tr><th>Name</th><th>Category</th><th>Price</th><th>Stock</th></tr></thead><tbody>
+{% for p in rows %}<tr><td>{% if p.url %}<a href="{{ settings.store_product_url }}{{ p.url }}" target="_blank" rel="noopener">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}</td>
+<td>{{ p.category }}</td><td>{% if p.min_rate %}₹{{ '%g' % p.min_rate }}{% if p.max_rate and p.max_rate != p.min_rate %}-{{ '%g' % p.max_rate }}{% endif %}{% endif %}</td><td>{{ '%g' % p.stock if p.stock is not none else '' }}</td></tr>
+{% else %}<tr><td colspan="4" class="muted">No products yet. Connect Zoho on the Keys page.</td></tr>{% endfor %}
+</tbody></table>{% endblock %}

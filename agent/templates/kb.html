@@ -1,0 +1,28 @@
+{% extends "base.html" %}{% block body %}
+<section class="card">
+  <h2>Test the agent</h2>
+  <form method="post" action="/kb/test" class="row"><input name="question" placeholder="Ask like a customer, e.g. 18650 cell price?" value="{{ test.q if test else '' }}" required><button class="primary">Ask</button></form>
+  {% if test %}{% if test.r.error %}<p class="error">{{ test.r.error }}</p>{% else %}
+  <div class="msg out"><div class="body">{{ test.r.reply }}</div><small>intent {{ test.r.intent }} · lead {{ test.r.lead_score }} · {{ 'needs you' if test.r.needs_human else 'agent can handle' }}</small></div>{% endif %}{% endif %}
+</section>
+<h2>What the agent knows</h2>
+<p class="muted">Products come from Zoho automatically. Everything else (about us, tone, policies, FAQs) is edited here and used from the next reply.</p>
+{% for k in rows %}
+<details class="card {{ '' if k.active else 'off' }}"><summary><span class="tag">{{ k.kind }}</span> {{ k.title }}</summary>
+<form method="post" action="/kb/save">
+  <input type="hidden" name="id" value="{{ k.id }}">
+  <div class="row"><select name="kind">{% for t in ['profile','tone','policy','faq','note'] %}<option {{ 'selected' if k.kind == t }}>{{ t }}</option>{% endfor %}</select>
+  <select name="active"><option value="1" {{ 'selected' if k.active }}>in use</option><option value="0" {{ 'selected' if not k.active }}>off</option></select></div>
+  <input name="title" value="{{ k.title }}" required>
+  <textarea name="body" rows="5" required>{{ k.body }}</textarea>
+  <div class="row"><button class="primary">Save</button><button formaction="/kb/{{ k.id }}/delete" class="small" onclick="return confirm('Delete?')">Delete</button></div>
+</form></details>
+{% endfor %}
+<details class="card" open><summary><b>+ Add knowledge</b></summary>
+<form method="post" action="/kb/save">
+  <select name="kind">{% for t in ['faq','policy','note','tone','profile'] %}<option>{{ t }}</option>{% endfor %}</select>
+  <input name="title" placeholder="Question or title" required>
+  <textarea name="body" rows="4" placeholder="Answer or details" required></textarea>
+  <button class="primary">Add</button>
+</form></details>
+{% endblock %}

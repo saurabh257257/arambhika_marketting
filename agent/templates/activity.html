@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block body %}
+<form class="row" method="get"><select name="kind" onchange="this.form.submit()"><option value="">All</option>
+{% for k in ['whatsapp','guard','error','security','system','kb','products'] %}<option {{ 'selected' if kind == k }}>{{ k }}</option>{% endfor %}</select></form>
+<table><tbody>{% for a in rows %}<tr><td class="nowrap"><time>{{ a.ts|local }}</time></td><td><span class="tag">{{ a.kind }}</span></td><td>{{ a.text }}</td></tr>
+{% else %}<tr><td class="muted">Nothing yet.</td></tr>{% endfor %}</tbody></table>{% endblock %}

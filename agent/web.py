@@ -1,0 +1,515 @@
+"""Dashboard and webhook (FastAPI)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import subprocess
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import BackgroundTasks, FastAPI, Form, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from . import auth, brain, config, db, guard, replies, whatsapp, zoho
+
+log = logging.getLogger("agent")
+HERE = Path(__file__).parent
+templates = Jinja2Templates(directory=HERE / "templates")
+PUBLIC = ("/login", "/setup", "/health", "/webhook/", "/static/", "/favicon.ico")
+_bg: set[asyncio.Task] = set()
+
+
+def _local(ts: str | None) -> str:
+    if not ts:
+        return ""
+    try:
+        dt = datetime.fromisoformat(ts).astimezone(config.TZ)
+    except ValueError:
+        return ts
+    today = datetime.now(config.TZ).date()
+    return dt.strftime("%H:%M") if dt.date() == today else dt.strftime("%d %b %H:%M")
+
+
+templates.env.filters["local"] = _local
+templates.env.filters["fromjson"] = lambda s: json.loads(s or "{}")
+
+
+def version() -> str:
+    try:
+        return subprocess.run(["git", "-C", str(config.REPO_DIR), "rev-parse", "--short", "HEAD"],
+                              capture_output=True, text=True, timeout=5).stdout.strip() or "dev"
+    except Exception:
+        return "dev"
+
+
+VERSION = version()
+
+
+async def _product_loop() -> None:
+    await asyncio.sleep(30)
+    while True:
+        if config.is_set("ZOHO_REFRESH_TOKEN"):
+            try:
+                await zoho.sync_products()
+            except Exception as e:
+                db.log("error", f"Product sync failed: {e}")
+        await asyncio.sleep(6 * 3600)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    config.load()
+    config.ensure_generated()
+    db.init()
+    task = asyncio.create_task(_product_loop())
+    db.log("system", f"Agent started (version {VERSION})")
+    yield
+    task.cancel()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    path = request.url.path
+    if not path.startswith(PUBLIC) and not auth.session_ok(request.cookies.get(auth.COOKIE)):
+        if path.startswith("/api/"):
+            return JSONResponse({"error": "login required"}, status_code=401)
+        dest = "/setup" if not db.get_setting("password_hash") else "/login"
+        return RedirectResponse(dest, status_code=303)
+    response = await call_next(request)
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    return response
+
+
+def render(request: Request, name: str, **ctx) -> HTMLResponse:
+    with db.connect() as c:
+        unseen = c.execute("SELECT COUNT(*) FROM notifications WHERE seen=0").fetchone()[0]
+        pending = c.execute("SELECT COUNT(*) FROM messages WHERE status='pending'").fetchone()[0]
+    ctx.update(request=request, settings=db.all_settings(), unseen=unseen, pending=pending, version=VERSION,
+               flash=request.query_params.get("msg", ""))
+    return templates.TemplateResponse(request, name, ctx)
+
+
+def back(url: str, msg: str = "") -> RedirectResponse:
+    from urllib.parse import quote
+    sep = "&" if "?" in url else "?"
+    return RedirectResponse(f"{url}{sep}msg={quote(msg)}" if msg else url, status_code=303)
+
+
+def _spawn(coro) -> None:
+    t = asyncio.create_task(coro)
+    _bg.add(t)
+    t.add_done_callback(_bg.discard)
+
+
+# ---------------- public ----------------
+
+@app.get("/health")
+async def health():
+    return {"ok": True, "version": VERSION}
+
+
+@app.get("/setup", response_class=HTMLResponse)
+async def setup_page(request: Request):
+    if db.get_setting("password_hash"):
+        return RedirectResponse("/login", status_code=303)
+    return templates.TemplateResponse(request, "setup.html", {"error": ""})
+
+
+@app.post("/setup")
+async def setup_submit(request: Request, code: str = Form(...), password: str = Form(...), password2: str = Form(...)):
+    ip = request.client.host if request.client else "?"
+    if db.get_setting("password_hash"):
+        return RedirectResponse("/login", status_code=303)
+    error = ""
+    if auth.locked_out(ip):
+        error = "Too many tries. Wait 15 minutes."
+    elif not auth.setup_code_ok(code):
+        auth.record_failure(ip)
+        error = "Setup code is wrong."
+    elif len(password) < 10 or password != password2:
+        error = "Password must be at least 10 characters and both boxes must match."
+    if error:
+        return templates.TemplateResponse(request, "setup.html", {"error": error}, status_code=400)
+    db.set_setting("password_hash", auth.hash_secret(password))
+    db.log("system", "Dashboard password set")
+    resp = back("/", "Welcome! Your password is set.")
+    resp.set_cookie(auth.COOKIE, auth.make_session(), max_age=auth.MAX_AGE, httponly=True,
+                    secure=request.url.scheme == "https", samesite="lax")
+    return resp
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request):
+    if not db.get_setting("password_hash"):
+        return RedirectResponse("/setup", status_code=303)
+    return templates.TemplateResponse(request, "login.html", {"error": ""})
+
+
+@app.post("/login")
+async def login_submit(request: Request, password: str = Form(...)):
+    ip = request.client.host if request.client else "?"
+    if auth.locked_out(ip):
+        return templates.TemplateResponse(request, "login.html", {"error": "Too many tries. Wait 15 minutes."}, status_code=429)
+    if not auth.check_secret(password, db.get_setting("password_hash")):
+        auth.record_failure(ip)
+        db.log("security", f"Failed login from {ip}")
+        return templates.TemplateResponse(request, "login.html", {"error": "Wrong password."}, status_code=401)
+    resp = RedirectResponse("/", status_code=303)
+    resp.set_cookie(auth.COOKIE, auth.make_session(), max_age=auth.MAX_AGE, httponly=True,
+                    secure=request.url.scheme == "https", samesite="lax")
+    return resp
+
+
+@app.post("/logout")
+async def logout():
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(auth.COOKIE)
+    return resp
+
+
+# ---------------- WhatsApp webhook ----------------
+
+@app.get("/webhook/whatsapp")
+async def wa_verify(request: Request):
+    q = request.query_params
+    if q.get("hub.mode") == "subscribe" and q.get("hub.verify_token") == config.get("WA_VERIFY_TOKEN"):
+        return PlainTextResponse(q.get("hub.challenge", ""))
+    return PlainTextResponse("forbidden", status_code=403)
+
+
+@app.post("/webhook/whatsapp")
+async def wa_receive(request: Request):
+    body = await request.body()
+    if not whatsapp.valid_signature(body, request.headers.get("X-Hub-Signature-256")):
+        db.log("security", "Rejected WhatsApp webhook with a bad or missing signature")
+        return PlainTextResponse("bad signature", status_code=401)
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return PlainTextResponse("bad json", status_code=400)
+    for msg in whatsapp.parse(payload):
+        _spawn(replies.handle_inbound(msg))
+    return PlainTextResponse("ok")
+
+
+# ---------------- dashboard ----------------
+
+@app.get("/", response_class=HTMLResponse)
+async def overview(request: Request):
+    since = db.start_of_day_utc()
+    with db.connect() as c:
+        notes = c.execute("SELECT * FROM notifications ORDER BY id DESC LIMIT 15").fetchall()
+        stats = {
+            "in_today": c.execute("SELECT COUNT(*) FROM messages WHERE direction='in' AND created_at>=?", (since,)).fetchone()[0],
+            "sent_today": db.sent_today(),
+            "contacts": c.execute("SELECT COUNT(*) FROM contacts").fetchone()[0],
+            "hot": c.execute("SELECT COUNT(*) FROM contacts WHERE lead_score>=?", (db.get_setting("hot_lead_score"),)).fetchone()[0],
+            "products": c.execute("SELECT COUNT(*) FROM products").fetchone()[0],
+        }
+        leads = c.execute("SELECT * FROM contacts WHERE lead_score>=? ORDER BY last_message_at DESC LIMIT 5",
+                          (db.get_setting("hot_lead_score"),)).fetchall()
+    missing = [label for name, label, _ in config.KEYS if name != "HEYGEN_API_KEY" and not config.is_set(name)]
+    return render(request, "overview.html", notes=notes, stats=stats, leads=leads, missing=missing)
+
+
+@app.post("/notifications/seen")
+async def notifications_seen():
+    with db.connect() as c:
+        c.execute("UPDATE notifications SET seen=1 WHERE seen=0")
+    return back("/")
+
+
+@app.get("/api/notify")
+async def api_notify(after: int = 0):
+    with db.connect() as c:
+        rows = c.execute("SELECT id,level,text,link FROM notifications WHERE id>? ORDER BY id LIMIT 20", (after,)).fetchall()
+        unseen = c.execute("SELECT COUNT(*) FROM notifications WHERE seen=0").fetchone()[0]
+        pending = c.execute("SELECT COUNT(*) FROM messages WHERE status='pending'").fetchone()[0]
+        last = c.execute("SELECT COALESCE(MAX(id),0) FROM notifications").fetchone()[0]
+    return {"items": [dict(r) for r in rows], "unseen": unseen, "pending": pending, "last": last}
+
+
+@app.post("/kill")
+async def kill_switch(on: str = Form(...)):
+    value = on == "1"
+    db.set_setting("kill_switch", value)
+    db.log("system", f"Kill switch {'ON: automatic sending stopped' if value else 'OFF'}")
+    return back("/", "Kill switch is ON. Nothing will be sent automatically." if value else "Kill switch is off.")
+
+
+# ----- chats -----
+
+@app.get("/chats", response_class=HTMLResponse)
+async def chats(request: Request, q: str = ""):
+    with db.connect() as c:
+        rows = c.execute(
+            "SELECT c.*, (SELECT body FROM messages m WHERE m.phone=c.phone ORDER BY id DESC LIMIT 1) AS last_body, "
+            "(SELECT COUNT(*) FROM messages m WHERE m.phone=c.phone AND m.status='pending') AS pending_count "
+            "FROM contacts c WHERE c.phone LIKE ? OR c.name LIKE ? ORDER BY c.last_message_at DESC LIMIT 200",
+            (f"%{q}%", f"%{q}%")).fetchall()
+    return render(request, "chats.html", rows=rows, q=q)
+
+
+@app.get("/chats/{phone}", response_class=HTMLResponse)
+async def chat(request: Request, phone: str):
+    contact = db.get_contact(phone)
+    if not contact:
+        return back("/chats", "Chat not found")
+    db.update_contact(phone, unread=0)
+    allowed, reason = guard.can_send(phone, manual=True)
+    return render(request, "chat.html", c=contact, msgs=db.history(phone, 200), can_send=allowed, reason=reason,
+                  window=db.within_service_window(phone))
+
+
+@app.post("/chats/{phone}/send")
+async def chat_send(phone: str, text: str = Form(...)):
+    ok, info = await replies.send_manual(phone, text.strip())
+    return back(f"/chats/{phone}", "Sent" if ok else f"Not sent: {info}")
+
+
+@app.post("/chats/{phone}/takeover")
+async def chat_takeover(phone: str, on: str = Form(...)):
+    db.update_contact(phone, takeover=1 if on == "1" else 0)
+    db.log("whatsapp", f"{'You took over' if on == '1' else 'Agent resumed'} chat {phone}")
+    return back(f"/chats/{phone}", "You are handling this chat. The agent will stay quiet." if on == "1" else "Agent is back on this chat.")
+
+
+@app.post("/chats/{phone}/redraft")
+async def chat_redraft(phone: str):
+    _spawn(replies.respond(phone))
+    return back(f"/chats/{phone}", "Drafting a new reply. Refresh in a few seconds.")
+
+
+@app.post("/chats/{phone}/lead")
+async def chat_lead(phone: str, status: str = Form(...)):
+    db.update_contact(phone, lead_status=status)
+    return back(f"/chats/{phone}", "Lead status saved")
+
+
+@app.post("/messages/{mid}/approve")
+async def approve(mid: int, text: str = Form(""), next: str = Form("/approvals")):
+    ok, info = await replies.send(mid, manual=True, edited_text=text or None)
+    return back(next, "Sent" if ok else f"Not sent: {info}")
+
+
+@app.post("/messages/{mid}/reject")
+async def reject(mid: int, next: str = Form("/approvals")):
+    m = db.get_message(mid)
+    if m and m["status"] in ("pending", "blocked", "failed"):
+        db.update_message(mid, status="rejected")
+        db.log("whatsapp", f"Rejected draft to {m['phone']}")
+    return back(next, "Draft rejected")
+
+
+@app.post("/messages/{mid}/save-faq")
+async def save_faq(mid: int):
+    m = db.get_message(mid)
+    if not m:
+        return back("/kb", "Message not found")
+    with db.connect() as c:
+        q = c.execute("SELECT body FROM messages WHERE phone=? AND direction='in' AND id<? ORDER BY id DESC LIMIT 1",
+                      (m["phone"], mid)).fetchone()
+        c.execute("INSERT INTO kb(kind,title,body,updated_at) VALUES('faq',?,?,?)",
+                  ((q["body"] if q else "Question")[:120], m["body"], db.iso()))
+    return back("/kb", "Saved as FAQ. Edit it below if needed.")
+
+
+@app.get("/approvals", response_class=HTMLResponse)
+async def approvals(request: Request):
+    with db.connect() as c:
+        rows = c.execute("SELECT m.*, c.name, c.lead_score FROM messages m JOIN contacts c ON c.phone=m.phone "
+                         "WHERE m.status IN ('pending','blocked','failed') AND m.direction='out' ORDER BY m.id DESC").fetchall()
+    return render(request, "approvals.html", rows=rows)
+
+
+@app.get("/leads", response_class=HTMLResponse)
+async def leads(request: Request):
+    with db.connect() as c:
+        rows = c.execute("SELECT * FROM contacts WHERE lead_score>0 ORDER BY lead_score DESC, last_message_at DESC LIMIT 300").fetchall()
+    return render(request, "leads.html", rows=rows)
+
+
+# ----- knowledge base -----
+
+@app.get("/kb", response_class=HTMLResponse)
+async def kb(request: Request):
+    with db.connect() as c:
+        rows = c.execute("SELECT * FROM kb ORDER BY CASE kind WHEN 'profile' THEN 0 WHEN 'tone' THEN 1 "
+                         "WHEN 'policy' THEN 2 WHEN 'faq' THEN 3 ELSE 4 END, id").fetchall()
+    return render(request, "kb.html", rows=rows, test=None)
+
+
+@app.post("/kb/save")
+async def kb_save(id: int = Form(0), kind: str = Form(...), title: str = Form(...), body: str = Form(...),
+                  active: str = Form("1")):
+    with db.connect() as c:
+        if id:
+            c.execute("UPDATE kb SET kind=?,title=?,body=?,active=?,updated_at=? WHERE id=?",
+                      (kind, title.strip(), body.strip(), int(active == "1"), db.iso(), id))
+        else:
+            c.execute("INSERT INTO kb(kind,title,body,active,updated_at) VALUES(?,?,?,?,?)",
+                      (kind, title.strip(), body.strip(), int(active == "1"), db.iso()))
+    db.log("kb", f"Knowledge saved: {title}")
+    return back("/kb", "Saved")
+
+
+@app.post("/kb/{kid}/delete")
+async def kb_delete(kid: int):
+    with db.connect() as c:
+        c.execute("DELETE FROM kb WHERE id=?", (kid,))
+    return back("/kb", "Deleted")
+
+
+@app.post("/kb/test", response_class=HTMLResponse)
+async def kb_test(request: Request, question: str = Form(...)):
+    try:
+        result = await brain.draft_reply(None, question)
+    except Exception as e:
+        result = {"error": str(e)}
+    with db.connect() as c:
+        rows = c.execute("SELECT * FROM kb ORDER BY kind, id").fetchall()
+    return render(request, "kb.html", rows=rows, test={"q": question, "r": result})
+
+
+# ----- products -----
+
+@app.get("/products", response_class=HTMLResponse)
+async def products(request: Request, q: str = ""):
+    with db.connect() as c:
+        rows = c.execute("SELECT * FROM products WHERE name LIKE ? OR category LIKE ? ORDER BY category, name LIMIT 500",
+                         (f"%{q}%", f"%{q}%")).fetchall()
+        total = c.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+    return render(request, "products.html", rows=rows, q=q, total=total)
+
+
+@app.post("/products/sync")
+async def products_sync():
+    try:
+        n = await zoho.sync_products()
+        return back("/products", f"Synced {n} products from Zoho")
+    except Exception as e:
+        return back("/products", f"Sync failed: {e}")
+
+
+# ----- videos (phase 2) -----
+
+@app.get("/videos", response_class=HTMLResponse)
+async def videos(request: Request):
+    return render(request, "videos.html")
+
+
+# ----- activity -----
+
+@app.get("/activity", response_class=HTMLResponse)
+async def activity(request: Request, kind: str = ""):
+    with db.connect() as c:
+        rows = c.execute("SELECT * FROM activity WHERE kind LIKE ? ORDER BY id DESC LIMIT 300", (f"%{kind}%",)).fetchall()
+    return render(request, "activity.html", rows=rows, kind=kind)
+
+
+# ----- settings -----
+
+@app.get("/settings", response_class=HTMLResponse)
+async def settings_page(request: Request):
+    return render(request, "settings.html")
+
+
+@app.post("/settings")
+async def settings_save(mode: str = Form(...), audience: str = Form(...), allowlist: str = Form(""),
+                        max_replies_per_number_per_day: int = Form(...), max_sends_per_day: int = Form(...),
+                        hot_lead_score: int = Form(...), reply_model: str = Form(...), reply_effort: str = Form(...),
+                        store_product_url: str = Form(...)):
+    numbers = [guard.normalize_phone(x) for x in allowlist.replace(",", "\n").splitlines() if x.strip()]
+    values = {
+        "mode": mode if mode in ("approval", "auto") else "approval",
+        "audience": audience if audience in ("allowlist", "everyone") else "allowlist",
+        "allowlist": numbers,
+        "max_replies_per_number_per_day": max(0, max_replies_per_number_per_day),
+        "max_sends_per_day": max(0, max_sends_per_day),
+        "hot_lead_score": min(100, max(1, hot_lead_score)),
+        "reply_model": reply_model.strip(),
+        "reply_effort": reply_effort if reply_effort in ("low", "medium", "high") else "low",
+        "store_product_url": store_product_url.strip(),
+    }
+    for k, v in values.items():
+        db.set_setting(k, v)
+    db.log("system", f"Settings saved: mode={values['mode']}, audience={values['audience']}, {len(numbers)} test numbers")
+    return back("/settings", "Settings saved")
+
+
+@app.post("/settings/password")
+async def change_password(request: Request, current: str = Form(...), password: str = Form(...), password2: str = Form(...)):
+    if not auth.check_secret(current, db.get_setting("password_hash")):
+        return back("/settings", "Current password is wrong")
+    if len(password) < 10 or password != password2:
+        return back("/settings", "New password must be 10+ characters and match")
+    db.set_setting("password_hash", auth.hash_secret(password))
+    resp = back("/settings", "Password changed")
+    resp.set_cookie(auth.COOKIE, auth.make_session(), max_age=auth.MAX_AGE, httponly=True,
+                    secure=request.url.scheme == "https", samesite="lax")
+    return resp
+
+
+# ----- keys -----
+
+@app.get("/keys", response_class=HTMLResponse)
+async def keys_page(request: Request):
+    base = str(request.base_url).rstrip("/")
+    return render(request, "keys.html", keys=[(n, l, h, config.is_set(n)) for n, l, h in config.KEYS],
+                  webhook_url=f"{base.replace('http://', 'https://')}/webhook/whatsapp",
+                  verify_token=config.get("WA_VERIFY_TOKEN"))
+
+
+@app.post("/keys")
+async def keys_save(request: Request):
+    form = await request.form()
+    updates = {}
+    for name, _, _ in config.KEYS:
+        v = str(form.get(name, "")).strip()
+        if v:
+            updates[name] = v
+        if form.get(f"clear_{name}"):
+            updates[name] = ""
+    if updates:
+        config.set_values(updates)
+        db.log("security", "Keys updated: " + ", ".join(sorted(updates)))
+    return back("/keys", f"Saved {len(updates)} key(s)" if updates else "Nothing changed")
+
+
+@app.post("/keys/zoho-code")
+async def keys_zoho_code(code: str = Form(...)):
+    ok, info = await zoho.exchange_grant_code(code)
+    db.log("security", f"Zoho connect: {info}")
+    if ok:
+        _spawn(zoho.sync_products())
+    return back("/keys", info + (". Products are syncing now." if ok else ""))
+
+
+@app.post("/keys/test/{what}")
+async def keys_test(what: str):
+    try:
+        if what == "claude":
+            r = await brain.draft_reply(None, "Hi, do you sell nickel strip?")
+            return back("/keys", f"Claude works. Sample reply: {r['reply'][:150]}")
+        if what == "zoho":
+            n = await zoho.sync_products()
+            return back("/keys", f"Zoho works. {n} products synced.")
+    except Exception as e:
+        return back("/keys", f"Test failed: {e}")
+    return back("/keys")
+
+
+@app.get("/favicon.ico")
+async def favicon():
+    return Response(status_code=204)
