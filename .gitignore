@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+*.env
+agent.env
+data/
+*.db
+*.db-*
+.pytest_cache/
+server-keys.txt
+client_secret*.json
+token.json
