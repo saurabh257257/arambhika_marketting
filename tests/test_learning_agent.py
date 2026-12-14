@@ -356,3 +356,33 @@ def test_add_question_and_answer_by_hand():
         r = client.post("/questions/add", data={"question": "Pune delivery kitne din?", "answer": "3-4 din, ji."})
         assert r.status_code == 200 and "Teach the agent" in r.text
     assert "Pune delivery kitne din?" in brain.knowledge_text() and "3-4 din" in brain.knowledge_text()
+
+
+def test_customer_notes_can_be_cleared_and_several_account_ids(monkeypatch):
+    db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+    db.upsert_contact("919999900001", "Ravi")
+    db.update_contact("919999900001", notes="- 20 kg nickel rate: talk to Lokesh")
+    from agent import web, config as cfg
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        assert "Lokesh" in client.get("/chats/919999900001").text
+        client.post("/chats/919999900001/notes", data={"notes": "x", "clear": "1"})
+    assert db.get_contact("919999900001")["notes"] == ""
+    import httpx
+    seen = []
+    cfg.set_values({"META_WABA_ID": "W1, W2"})
+
+    def handler(req):
+        p = req.url.path
+        seen.append(p)
+        if p.endswith("/debug_token"):
+            return httpx.Response(200, json={"data": {"app_id": "", "is_valid": True}})
+        if p.endswith("/phone_numbers"):
+            return httpx.Response(200, json={"data": [{"id": "111"}]})
+        if p.endswith("/subscribed_apps"):
+            return httpx.Response(200, json={"data": []})
+        raise AssertionError(p)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(whatsapp.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    asyncio.run(whatsapp.check_and_fix("https://agent.example/webhook/whatsapp", fix=False))
+    assert any("/W1/" in p for p in seen) and any("/W2/" in p for p in seen)

@@ -9,6 +9,11 @@
     </div>
   </div>
   {% if c.summary %}<p><span class="score">{{ c.lead_score }}</span> {{ c.summary }} <span class="muted">{{ c.lead_reason }}</span></p>{% endif %}
+  <details><summary class="small">What the agent remembers about this customer{% if not c.notes %} (nothing){% endif %}</summary>
+    <form method="post" action="/chats/{{ c.phone }}/notes" class="stack">
+      <textarea name="notes" rows="4" placeholder="Nothing saved">{{ c.notes or '' }}</textarea>
+      <div class="row"><button class="small primary">Save</button><button class="small" name="clear" value="1">Clear all</button></div>
+    </form></details>
   <form method="post" action="/chats/{{ c.phone }}/lead" class="row">
     <select name="status">{% for s in ['new','talking','quoted','won','lost','not a lead'] %}<option {{ 'selected' if c.lead_status == s }}>{{ s }}</option>{% endfor %}</select>
     <button class="small">Save lead status</button></form>

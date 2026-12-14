@@ -24,8 +24,9 @@ KEYS: list[tuple[str, str, str]] = [
     ("META_APP_SECRET", "Meta app secret", "developers.facebook.com > Arambhika Chat Agent > App settings > Basic"),
     ("WA_ACCESS_TOKEN", "WhatsApp access token", "System user token for arambhika-agent (whatsapp-test\\.env)"),
     ("WA_PHONE_NUMBER_ID", "WhatsApp phone number ID", "Number ending 5821 (whatsapp-test\\.env)"),
-    ("META_WABA_ID", "WhatsApp account ID (optional)",
-     "WhatsApp Manager > Account tools > the 'Arambhika Agent' account ID; only needed if the WhatsApp check asks"),
+    ("META_WABA_ID", "WhatsApp account IDs (optional)",
+     "IDs of every WhatsApp / messaging account on the 5821 number, comma separated (Business settings > "
+     "System users > arambhika-agent). The server points all of them at itself so no old bot answers."),
     ("ZOHO_CLIENT_ID", "Zoho client ID", "api-console.zoho.in > Self Client"),
     ("ZOHO_CLIENT_SECRET", "Zoho client secret", "api-console.zoho.in > Self Client"),
     ("ZOHO_REFRESH_TOKEN", "Zoho refresh token", "Made for you from a Self Client grant code (below)"),
