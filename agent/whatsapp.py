@@ -19,6 +19,7 @@ class Inbound:
     name: str
     kind: str
     text: str
+    number_id: str = ""
 
 
 def valid_signature(body: bytes, header: str | None) -> bool:
@@ -29,16 +30,35 @@ def valid_signature(body: bytes, header: str | None) -> bool:
     return hmac.compare_digest(expected, header.removeprefix("sha256="))
 
 
+def summarize(payload: dict) -> dict:
+    """What a webhook call carried, for the Activity box: counts and the phone number ids it was for."""
+    msgs = statuses = 0
+    number_ids: list[str] = []
+    fields: list[str] = []
+    for entry in payload.get("entry", []):
+        for change in entry.get("changes", []):
+            value = change.get("value", {}) or {}
+            fields.append(change.get("field", ""))
+            nid = (value.get("metadata") or {}).get("phone_number_id", "")
+            if nid and nid not in number_ids:
+                number_ids.append(nid)
+            msgs += len(value.get("messages", []) or [])
+            statuses += len(value.get("statuses", []) or [])
+    return {"messages": msgs, "statuses": statuses, "number_ids": number_ids, "fields": sorted(set(fields))}
+
+
 def parse(payload: dict) -> list[Inbound]:
-    """Pull customer messages out of a webhook payload. Status updates are ignored."""
-    own_number_id = config.get("WA_PHONE_NUMBER_ID")
+    """Pull customer messages out of a webhook payload. Status updates are ignored.
+
+    Messages for any phone number id are kept: with Meta's newer account model the same business number can
+    reach us under more than one id (one per messaging account), and dropping them silently is how messages
+    got lost. Replies always go out through our own WA_PHONE_NUMBER_ID; duplicates are dropped by message id.
+    """
     out: list[Inbound] = []
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
             value = change.get("value", {})
             meta = value.get("metadata", {})
-            if own_number_id and meta.get("phone_number_id") and meta["phone_number_id"] != own_number_id:
-                continue
             names = {c.get("wa_id"): c.get("profile", {}).get("name", "") for c in value.get("contacts", [])}
             for m in value.get("messages", []):
                 kind = m.get("type", "unknown")
@@ -57,7 +77,8 @@ def parse(payload: dict) -> list[Inbound]:
                 else:
                     text = f"[{kind}]"
                 sender = m.get("from", "")
-                out.append(Inbound(m.get("id", ""), sender, names.get(sender, ""), kind, text))
+                out.append(Inbound(m.get("id", ""), sender, names.get(sender, ""), kind, text,
+                                   meta.get("phone_number_id", "")))
     return out
 
 
@@ -222,7 +243,26 @@ async def check_and_fix(our_url: str, fix: bool = True) -> dict:
     else:
         lines.append("App secret or app id missing, so the app webhook URL was not checked.")
 
-    # 2) subscription of our app to each WhatsApp account, and overrides
+    # 2) is our sending number inside one of those accounts?
+    our_number = config.get("WA_PHONE_NUMBER_ID")
+    number_home = ""
+    for waba in wabas:
+        try:
+            nums = (await _graph("GET", f"{waba}/phone_numbers",
+                                 params={"fields": "id,display_phone_number,verified_name"})).get("data", [])
+        except Exception as e:
+            lines.append(f"Account {waba}: could not list phone numbers ({e}).")
+            continue
+        shown = ", ".join(f"{n.get('display_phone_number', '?')} (id {n.get('id')})" for n in nums) or "none"
+        lines.append(f"Account {waba}: numbers {shown}.")
+        if any(str(n.get("id")) == str(our_number) for n in nums):
+            number_home = waba
+    if our_number and wabas and not number_home:
+        problems += 1
+        lines.append(f"Our phone number id {our_number} (Keys page) is not in any account this token manages, "
+                     "so Meta may send its messages somewhere else.")
+
+    # 3) subscription of our app to each WhatsApp account, and overrides
     for waba in wabas:
         try:
             data = await _graph("GET", f"{waba}/subscribed_apps")

@@ -285,8 +285,18 @@ async def wa_receive(request: Request):
     try:
         payload = json.loads(body)
     except ValueError:
+        db.log("error", "Meta sent a WhatsApp webhook that was not valid JSON")
         return PlainTextResponse("bad json", status_code=400)
-    for msg in whatsapp.parse(payload):
+    info = whatsapp.summarize(payload)
+    db.set_setting("last_webhook", {"at": db.iso(), **info})
+    msgs = whatsapp.parse(payload)
+    if info["messages"] and not msgs:
+        db.log("error", f"Meta sent {info['messages']} WhatsApp message(s) the agent could not read: {body[:300]!r}")
+    own = config.get("WA_PHONE_NUMBER_ID")
+    for msg in msgs:
+        if own and msg.number_id and msg.number_id != own:
+            db.log("whatsapp", f"Message came in under phone number id {msg.number_id} (ours is {own}); "
+                               "answering it anyway from our number")
         _spawn(replies.handle_inbound(msg))
     return PlainTextResponse("ok")
 
@@ -738,6 +748,7 @@ async def activity(request: Request, kind: str = ""):
             "last_error": c.execute("SELECT ts, text FROM activity WHERE kind IN (?,?,?) ORDER BY id DESC LIMIT 1",
                                     problems).fetchone(),
             "webhook": db.get_setting("webhook_check") or {},
+            "hook": db.get_setting("last_webhook") or {},
         }
     return render(request, "activity.html", rows=rows, kind=kind, health=health)
 
