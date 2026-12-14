@@ -62,9 +62,20 @@ async def _product_loop() -> None:
         await asyncio.sleep(6 * 3600)
 
 
+def _domain_webhook_url() -> str:
+    """The server's own address from the install settings (DOMAIN=...)."""
+    try:
+        for line in Path("/etc/arambhika/deploy.conf").read_text().splitlines():
+            if line.startswith("DOMAIN=") and line[7:].strip():
+                return f"https://{line[7:].strip()}/webhook/whatsapp"
+    except OSError:
+        pass
+    return ""
+
+
 async def check_webhook(fix: bool = True) -> str:
     """Make sure WhatsApp sends incoming messages to this server; take them back if something else grabbed them."""
-    url = db.get_setting("public_webhook_url")
+    url = db.get_setting("public_webhook_url") or _domain_webhook_url()
     if not url or not config.is_set("WA_ACCESS_TOKEN"):
         return "unknown (open the dashboard once so the server knows its address)"
     app = await whatsapp.app_callback(url, fix)
