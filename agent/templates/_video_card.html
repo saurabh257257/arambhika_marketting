@@ -5,7 +5,8 @@
   {% if v.status in ['script_ready'] or (v.status == 'failed' and v.script and not v.video_url) %}
   <form method="post" action="/videos/{{ v.id }}/script">
     <label>Title <input name="title" value="{{ v.title }}" maxlength="100"></label>
-    <label>What the presenter says <span class="muted">({{ v.script.split()|length }} words, about {{ (v.script.split()|length * 0.42)|round|int }} seconds)</span>
+    {% set secs = ((v.script.split()|length) / 2.3)|round|int %}
+    <label>What the presenter says <span class="{{ 'error' if secs > 30 else 'muted' }}">({{ v.script.split()|length }} words, about {{ secs }} seconds{% if secs > 30 %}: too long, the limit is 30 seconds{% endif %})</span>
       <textarea name="script" rows="6">{{ v.script }}</textarea></label>
     <label>YouTube description <textarea name="description" rows="3">{{ v.description }}</textarea></label>
     <label>Tags (comma separated) <input name="tags" value="{{ (v.tags|fromjson)|join(', ') }}"></label>
@@ -22,6 +23,7 @@
       <label>Description <textarea name="description" rows="4">{{ v.description }}</textarea></label>
       <label>Tags <input name="tags" value="{{ (v.tags|fromjson)|join(', ') }}"></label>
       <button class="small">Save changes</button>
+      {% if v.status == 'ready' %}<p class="muted small">Length: about {{ ((v.script.split()|length) / 2.3)|round|int }} seconds.</p>{% endif %}
       <details><summary class="small">Script</summary><p class="small">{{ v.script }}</p></details>
     </form>
   </div>

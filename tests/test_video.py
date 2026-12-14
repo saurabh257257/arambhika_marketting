@@ -250,3 +250,24 @@ def test_same_alert_not_repeated():
         assert c.execute("SELECT COUNT(*) FROM notifications WHERE seen=0").fetchone()[0] == 1
         c.execute("INSERT INTO notifications(ts,level,text) VALUES('x','alert','Fixed WhatsApp delivery')")
     assert d.collapse_duplicate_alerts() == 1
+
+
+def test_30_second_limit(monkeypatch, claude):
+    video.init()
+    with db.connect() as c:
+        c.execute("INSERT INTO products(id,name,category,url,min_rate,status,description,updated_at) "
+                  "VALUES('p1','Nickel Strip','Nickel','nickel-strip',120,'active','Pure nickel',?)", (db.iso(),))
+    long = " ".join(["word"] * 90) + ". WhatsApp us today."
+    short = " ".join(["word"] * 55) + ". WhatsApp us today."
+    base = {"product_id": "p1", "title": "T #Shorts", "description": "D", "tags": ["a"]}
+    claude([("video_script", dict(base, script=long))], [("video_script", dict(base, script=short))])
+    vid = asyncio.run(video.make_script("p1"))
+    assert video.word_count(video.get(vid)["script"]) <= video.MAX_WORDS
+    assert video.get(vid)["script"] == short
+    # a long script edited by hand is not sent to HeyGen
+    video.update(vid, script=long)
+    asyncio.run(video.render(vid))
+    v = video.get(vid)
+    assert v["status"] == "script_ready" and "30 seconds" in v["error"] and not v["heygen_id"]
+    s = video.shorten(long + " Second. Third sentence here.")
+    assert video.word_count(s) <= video.MAX_WORDS and s.endswith("Third sentence here.")
