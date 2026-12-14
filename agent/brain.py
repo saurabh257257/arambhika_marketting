@@ -22,8 +22,13 @@ How you write:
 - Copy the style of Saurabh's own replies shown below when there are any.
 
 How you work:
-- Look things up before answering: search_products for every product they mention, search_knowledge for \
-policies (GST, delivery, payment, MOQ, warranty, location). Do not answer product questions from memory.
+- You have our full product list below. When someone asks what we have ("nickel?", "which types?", "SKUs?"), \
+answer from it right away with real names, sizes and list prices: group them (e.g. Pure vs Plated, 1P vs 2P \
+and cell size), give the main options with price per kg, and ask which one fits. Never reply with only a \
+question when you can already show options.
+- Use search_products or get_product for full details, links, photos and files of a specific product, and \
+search_knowledge for policies (GST, delivery, payment, MOQ, warranty, location).
+- Company questions (who are you, website, location): answer from the knowledge below.
 - Use only facts from tools and the knowledge below. Never invent prices, stock, delivery dates, discounts or specs.
 - Prices: quote only list prices exactly as the tools show them (Rs amount, GST extra as applicable). For bulk or \
 custom rates, use ask_saurabh and tell the customer you will confirm.
@@ -136,10 +141,11 @@ def build_messages(phone: str | None, test_question: str | None = None) -> list[
 
 
 def _system(phone: str | None, recent_customer_text: str) -> list[dict[str, Any]]:
+    from . import tools
     blocks: list[dict[str, Any]] = [
         {"type": "text", "text": INSTRUCTIONS},
         {"type": "text", "text": "# What Saurabh has taught you (business knowledge)\n" + knowledge_text()
-         + "\n\n# Product categories\n" + categories(),
+         + "\n\n# Our full product list (from Zoho; list prices, GST extra as applicable)\n" + tools.catalog_text(),
          "cache_control": {"type": "ephemeral"}},
     ]
     now = datetime.now(config.TZ).strftime("%A %d %b %Y, %H:%M IST")
@@ -167,7 +173,10 @@ async def draft_reply(phone: str | None, test_question: str | None = None) -> di
     res = await core.run(ctx.task, _system(phone, recent_customer_text), messages, tools.SALES_TOOLS, ctx,
                          max_turns=int(db.get_setting("agent_max_steps") or 8))
     data = res.final
-    bubbles = [m.strip() for m in (data.get("messages") or []) if m and m.strip()][:3]
+    raw = data.get("messages") or []
+    if isinstance(raw, str):  # be forgiving if the model sends one string
+        raw = [raw]
+    bubbles = [str(m).strip() for m in raw if m and str(m).strip()][:3]
     data["messages"] = bubbles
     data["reply"] = "\n\n".join(bubbles)
     data["lead_score"] = max(0, min(100, int(data.get("lead_score") or 0)))

@@ -68,14 +68,14 @@ async def sync_products() -> int:
                     desc = p.get("product_short_description") or p.get("product_description") or p.get("description") or ""
                     c.execute(
                         "INSERT INTO products(id,name,category,url,min_rate,max_rate,stock,status,description,updated_at,"
-                        "image_doc_id,image_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
-                        "name=excluded.name, image_doc_id=excluded.image_doc_id, image_name=excluded.image_name, "
+                        "image_doc_id,image_name,unit) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                        "name=excluded.name, unit=excluded.unit, image_doc_id=excluded.image_doc_id, image_name=excluded.image_name, "
                         "category=excluded.category, url=excluded.url, min_rate=excluded.min_rate, "
                         "max_rate=excluded.max_rate, stock=excluded.stock, status=excluded.status, "
                         "description=excluded.description, updated_at=excluded.updated_at",
                         (pid, p.get("name", ""), p.get("category_name", ""), p.get("url", ""),
                          _num(p.get("min_rate")), _num(p.get("max_rate")), _num(p.get("overall_stock")), p.get("status", ""),
-                         _strip_html(desc)[:800], db.iso(), *_image(p)),
+                         _strip_html(desc)[:800], db.iso(), *_image(p), (p.get("unit") or "").lower()),
                     )
             total += len(rows)
             if not data.get("page_context", {}).get("has_more_page"):

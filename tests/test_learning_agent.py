@@ -191,3 +191,36 @@ def test_activity_page_shows_health(monkeypatch):
         client.post("/login", data={"password": "abcdefghij"})
         r = client.get("/activity?kind=problems")
     assert "boom" in r.text and "Last WhatsApp received" in r.text
+
+
+def load_real_nickel_products():
+    from pathlib import Path
+    rows = json.loads((Path(__file__).parent / "data" / "nickel_products.json").read_text())
+    with db.connect() as c:
+        for r in rows:
+            c.execute("INSERT INTO products(id,name,category,url,min_rate,max_rate,stock,status,unit,description,updated_at) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?,?)", (r["id"], r["name"], r["category"], r["url"], r["min_rate"],
+                                                      r["max_rate"], r["stock"], r["status"], r["unit"], r["description"],
+                                                      db.iso()))
+    return rows
+
+
+def test_saurabhs_questions_find_real_products():
+    load_real_nickel_products()
+    names = lambda q: [r["name"] for r in tools.search_products_rows(q, 15)]
+    assert all("Pure" in n for n in names("Pure nickel")[:5])
+    assert names("Pure nickel .15mm")[0].startswith("Nickel Strip Pure") and "0.15" in names("Pure nickel .15mm")[0]
+    assert any("8x0.15" in n for n in names("8x0.15 plated")[:3])
+    assert len(names("What are skus you have in nickel")) == 15
+    assert len(names("Do you have a nickel")) == 15
+    cat = tools.catalog_text()
+    assert "## Nickel Strip Pure" in cat and "## Nickel Strip Plated" in cat
+    assert "Nickel Strip Plated 1P 10x0.15 mm | Rs 480/kg | in stock" in cat
+
+
+def test_prompt_has_catalog_and_company_details():
+    load_real_nickel_products()
+    text = brain._system(None, "kaun ho tum")[1]["text"]
+    assert "www.arambhika.com" in text and "Kaun ho tum" in text
+    assert "Nickel Strip Pure 2P(18650) 26x0.15 mm | Rs 4320/kg" in text
+    assert "short (1-4 lines)" not in text

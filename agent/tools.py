@@ -22,13 +22,39 @@ STOP = {"the", "and", "for", "price", "rate", "need", "want", "have", "you", "do
         "in", "on", "to", "with", "mujhe", "ko", "se", "aur", "or", "any", "your", "available", "bhai", "sir", "ji"}
 
 
+SYNONYMS = {"nickle": "nickel", "nikel": "nickel", "nicle": "nickel", "plain": "plated", "coated": "plated",
+            "honeycomb": "honey", "zigzag": "zig", "bms": "bms", "busbar": "busbar", "holders": "holder"}
+STOP |= {"sku", "skus", "type", "types", "variant", "variants", "kind", "kinds", "what", "which", "are", "all",
+         "list", "show", "send", "tell", "about", "option", "options", "ok", "okay", "rate", "rates", "mm", "mtr"}
+
+
+THICKNESS = {"10", "12", "15", "20", "25", "30"}
+
+
+def _norm_token(w: str) -> list[str]:
+    """'.15mm' -> 0.15, '8x0.15' -> 8 and 0.15, '15 mm' -> 0.15 (and 15)."""
+    out = []
+    for part in re.split(r"[x*×]", w.strip(".")):
+        part = re.sub(r"(mm|kg|pcs)$", "", part.strip("."))
+        if not part:
+            continue
+        if re.fullmatch(r"\.\d+", part):
+            out.append("0" + part)
+        elif part in THICKNESS:
+            out += ["0." + part, part]
+        else:
+            out.append(part)
+    return out
+
+
 def words(s: str) -> set[str]:
     out = set()
-    for w in re.findall(r"[a-z0-9.]+", (s or "").lower()):
-        w = w.strip(".")
-        if len(w) < 2 or w in STOP:
-            continue
-        out.add(w[:-1] if w.endswith("s") and len(w) > 3 else w)
+    for raw in re.findall(r"\.?[a-z0-9.*×]+", (s or "").lower()):
+        for w in _norm_token(raw):
+            w = SYNONYMS.get(w, w)
+            if (len(w) < 2 and not w.isdigit()) or w in STOP:
+                continue
+            out.add(w[:-1] if w.endswith("s") and len(w) > 3 and not w[:-1].isdigit() else w)
     return out
 
 
@@ -85,7 +111,7 @@ def search_products_rows(query: str, limit: int = 8) -> list[dict[str, Any]]:
 
 
 async def search_products(inp: dict[str, Any], ctx: Context) -> Any:
-    rows = search_products_rows(inp["query"], int(inp.get("limit") or 8))
+    rows = search_products_rows(inp["query"], int(inp.get("limit") or 15))
     if not rows:
         return {"found": 0, "hint": "No match. Try other words (e.g. cell size, 'nickel strip', 'BMS 4S') "
                                     "or list_categories."}
@@ -227,9 +253,41 @@ def init() -> None:
         cols = {r[1] for r in c.execute("PRAGMA table_info(contacts)")}
         if "notes" not in cols:
             c.execute("ALTER TABLE contacts ADD COLUMN notes TEXT DEFAULT ''")
+        pcols = {r[1] for r in c.execute("PRAGMA table_info(products)")}
+        if "unit" not in pcols:
+            c.execute("ALTER TABLE products ADD COLUMN unit TEXT DEFAULT ''")
         kcols = {r[1] for r in c.execute("PRAGMA table_info(kb)")}
         if "source" not in kcols:
             c.execute("ALTER TABLE kb ADD COLUMN source TEXT DEFAULT ''")
+        # The first starter "How to reply" told the agent to keep asking one question at a time; the new
+        # instructions cover tone, so switch that starter text (only if Saurabh never edited it).
+        c.execute("UPDATE kb SET body=? WHERE kind='tone' AND title='How to reply' AND body LIKE 'Reply like a helpful "
+                  "sales person from Arambhika on WhatsApp: short (1-4 lines)%'", (NEW_TONE,))
+    ensure_company_details()
+
+
+NEW_TONE = ("Friendly, quick and useful, like a good sales person on WhatsApp. Show real options and list prices "
+            "from the product list first, then ask one question (quantity, cell type, city). Reply in the customer's "
+            "language. Never invent prices, stock or delivery dates. Never promise discounts.")
+
+COMPANY_DETAILS = [
+    ("What is your website?", "www.arambhika.com (online store with all products, prices and stock)."),
+    ("Who are you? / Kaun ho tum?", "Arambhika, Noida (Uttar Pradesh, India). We supply lithium battery pack parts to "
+     "battery pack makers, OEMs and traders: nickel strip (pure and nickel-plated, 1P and 2P for 18650, 21700, "
+     "32650 cells), battery cells, BMS, busbars, cell holders and related items. YouTube: @Arambhika-Noida."),
+]
+
+
+def ensure_company_details() -> None:
+    """Add basic company details once, so the agent can always answer who we are and our website."""
+    if db.get_setting("company_details_added"):
+        return
+    with db.connect() as c:
+        for title, body in COMPANY_DETAILS:
+            if not c.execute("SELECT 1 FROM kb WHERE title=?", (title,)).fetchone():
+                c.execute("INSERT INTO kb(kind,title,body,active,updated_at,source) VALUES('faq',?,?,1,?,?)",
+                          (title, body, db.iso(), "starter"))
+    db.set_setting("company_details_added", True)
 
 
 def add_question(phone: str | None, question: str, customer_words: str = "", why: str = "") -> int:
@@ -277,7 +335,7 @@ T_SEARCH = Tool("search_products",
                 "Search Arambhika's product list (from Zoho): name, category, list price, stock, link, notes and "
                 "files we can share. Search once per product the customer mentions.",
                 _obj({"query": {"type": "string", "description": "Product words, e.g. '18650 cell', 'nickel strip 0.15', 'BMS 4S'"},
-                      "limit": {"type": "integer", "description": "Max results, default 8"}}, ["query"]),
+                      "limit": {"type": "integer", "description": "Max results, default 15"}}, ["query"]),
                 search_products)
 T_PRODUCT = Tool("get_product", "Full details, notes and shareable files of one product.",
                  _obj({"product_id": {"type": "string"}}), get_product)
@@ -342,3 +400,26 @@ COMMENT_TOOLS = [T_SEARCH, T_PRODUCT, T_KB, T_COMMENT]
 
 T_DONE = Tool("done", "Finish the learning review.", _obj({"summary": {"type": "string"}}), final=True)
 LEARN_TOOLS = [T_KB, T_SEARCH, T_SUGGEST, T_DONE]
+
+
+def catalog_text(max_chars: int = 40000) -> str:
+    """Every active product, grouped by category: name, list price per unit, in stock or not.
+
+    Goes into the agent's cached prompt, so it always knows the whole range even before searching.
+    """
+    with db.connect() as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT * FROM products WHERE (status='active' OR status='') AND name!='' ORDER BY category, name")]
+    lines, cat = [], None
+    for r in rows:
+        if r["category"] != cat:
+            cat = r["category"]
+            lines.append(f"\n## {cat or 'Other'}")
+        lo = _num(r.get("min_rate"))
+        unit = (r.get("unit") or "").lower()
+        price = f"Rs {lo:g}" + (f"/{unit}" if unit else "") if lo else "price on request"
+        st = _num(r.get("stock"))
+        stock = "" if st is None else (" | in stock" if st > 0 else " | out of stock")
+        lines.append(f"- {r['name']} | {price}{stock} | id {r['id']}")
+    text = "\n".join(lines).strip()
+    return text[:max_chars] if text else "(product list not synced yet)"
