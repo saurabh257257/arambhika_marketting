@@ -41,7 +41,10 @@ class Tool:
     final: bool = False
 
     def spec(self) -> dict[str, Any]:
-        return {"name": self.name, "description": self.description, "input_schema": self.schema}
+        spec = {"name": self.name, "description": self.description, "input_schema": self.schema}
+        if self.final:
+            spec["strict"] = True  # the final answer must match its schema exactly
+        return spec
 
 
 @dataclass

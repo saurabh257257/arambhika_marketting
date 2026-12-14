@@ -80,7 +80,8 @@ async def respond(phone: str) -> None:
 
     db.log("agent", f"Reply for {phone}: {len(result.get('messages') or [])} message(s), "
                     f"{result.get('usage', {}).get('steps', '?')} step(s), ${result.get('usage', {}).get('usd', 0)}; "
-                    f"looked up: {', '.join(t.split('(')[0] for t in result.get('trace') or []) or 'nothing'}")
+                    f"looked up: {', '.join(t.split('(')[0] for t in result.get('trace') or []) or 'nothing'}; "
+                    f"reply: {(result.get('reply') or '')[:160]}")
     fields = {"lead_score": result["lead_score"], "lead_reason": result["lead_reason"], "summary": result["summary"]}
     if result.get("customer_name") and not contact["name"]:
         fields["name"] = result["customer_name"]
