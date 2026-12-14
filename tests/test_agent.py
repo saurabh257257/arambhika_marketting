@@ -26,11 +26,13 @@ def test_signature():
     assert not whatsapp.valid_signature(body, None)
 
 
-def test_parse_skips_other_numbers():
+def test_parse_keeps_messages_for_other_number_ids():
+    # Meta's newer account model can deliver our own business number under a second id; never drop those.
     p = payload()
-    assert len(whatsapp.parse(p)) == 1
     p["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] = "222"
-    assert whatsapp.parse(p) == []
+    msgs = whatsapp.parse(p)
+    assert len(msgs) == 1 and msgs[0].number_id == "222"
+    assert whatsapp.summarize(p) == {"messages": 1, "statuses": 0, "number_ids": ["222"], "fields": [""]}
 
 
 def test_normalize_phone():
@@ -158,6 +160,8 @@ def test_webhook_requires_signature(monkeypatch):
         r = client.get("/webhook/whatsapp", params={"hub.mode": "subscribe", "hub.verify_token": token, "hub.challenge": "42"})
         assert r.text == "42"
     assert seen == ["Hi, price of 18650 cells?"]
+    hook = db.get_setting("last_webhook")
+    assert hook["messages"] == 1 and hook["number_ids"] == ["111"]
 
 
 def test_keys_page_never_shows_values(monkeypatch):

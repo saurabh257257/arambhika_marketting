@@ -205,6 +205,11 @@ def test_server_takes_back_whatsapp_webhook(monkeypatch):
                                                        "override_callback_uri": "https://old-laptop.lhr.life/webhook"}]})
         if p.endswith("/W2/subscribed_apps") and req.method == "GET":   # our app not subscribed at all
             return httpx.Response(200, json={"data": [{"whatsapp_business_api_data": {"name": "Zoho", "id": "Z"}}]})
+        if p.endswith("/W1/phone_numbers"):
+            return httpx.Response(200, json={"data": [{"id": cfg.get("WA_PHONE_NUMBER_ID") or "111",
+                                                       "display_phone_number": "+91 xxxxx 5821"}]})
+        if p.endswith("/W2/phone_numbers"):
+            return httpx.Response(200, json={"data": []})
         if p.endswith("/subscribed_apps") and req.method == "POST":
             posted.append((p, req.content.decode()))
             return httpx.Response(200, json={"success": True})
@@ -260,3 +265,28 @@ def test_prompt_has_catalog_and_company_details():
     assert "www.arambhika.com" in text and "Kaun ho tum" in text
     assert "Nickel Strip Pure 2P(18650) 26x0.15 mm | Rs 4320/kg" in text
     assert "short (1-4 lines)" not in text
+
+
+def test_webhook_check_flags_number_outside_token_accounts(monkeypatch):
+    import httpx
+    from agent import config as cfg
+    cfg.set_values({"META_APP_SECRET": "testsecret"})
+
+    def handler(req: httpx.Request):
+        p = req.url.path
+        if p.endswith("/debug_token"):
+            return httpx.Response(200, json={"data": {"app_id": "APP", "is_valid": True, "granular_scopes": [
+                {"scope": "whatsapp_business_messaging", "target_ids": ["W1"]}]}})
+        if p.endswith("/APP/subscriptions"):
+            return httpx.Response(200, json={"data": [{"object": "whatsapp_business_account",
+                                                       "callback_url": "https://agent.example/webhook/whatsapp",
+                                                       "fields": [{"name": "messages"}]}]})
+        if p.endswith("/W1/phone_numbers"):
+            return httpx.Response(200, json={"data": [{"id": "999", "display_phone_number": "+91 other"}]})
+        if p.endswith("/W1/subscribed_apps"):
+            return httpx.Response(200, json={"data": [{"whatsapp_business_api_data": {"name": "Agent", "id": "APP"}}]})
+        raise AssertionError(p)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(whatsapp.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    r = asyncio.run(whatsapp.check_and_fix("https://agent.example/webhook/whatsapp", fix=True))
+    assert not r["ok"] and any("not in any account" in line for line in r["lines"])
