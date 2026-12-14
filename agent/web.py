@@ -74,33 +74,22 @@ def _domain_webhook_url() -> str:
 
 
 async def check_webhook(fix: bool = True) -> str:
-    """Make sure WhatsApp sends incoming messages to this server; take them back if something else grabbed them."""
+    """Make sure WhatsApp sends incoming messages to this server, and fix what is wrong."""
     url = db.get_setting("public_webhook_url") or _domain_webhook_url()
     if not url or not config.is_set("WA_ACCESS_TOKEN"):
         return "unknown (open the dashboard once so the server knows its address)"
-    app = await whatsapp.app_callback(url, fix)
-    if app.get("checked") and not app.get("ok"):
-        text = (f"Meta app webhook was {app.get('url') or 'empty'}. "
-                + ("Pointed it to this server." if app.get("fixed") else f"Could not change it: {app.get('error', '')}"))
+    r = await whatsapp.check_and_fix(url, fix)
+    if r["fixed"]:
+        text = "Fixed WhatsApp delivery: " + "; ".join(r["fixed"]) + "."
         db.log("error", text)
-        db.notify("alert", text, "/activity")
-    status = await whatsapp.webhook_status(url)
-    hijacked = [a for w in status for a in w["hijacked"]]
-    if not hijacked and app.get("checked") and not app.get("ok") and not app.get("fixed"):
-        db.set_setting("webhook_check", {"ok": False, "at": db.iso(), "text": text})
-        return "app webhook points elsewhere"
-    if not hijacked:
-        db.set_setting("webhook_check", {"ok": True, "at": db.iso(), "text": "WhatsApp messages come to this server"})
-        return "ok"
-    where = ", ".join(sorted({a["override"] for a in hijacked}))
-    if not fix:
-        return f"going to {where}"
-    changed = await whatsapp.claim_webhook(url)
-    text = f"WhatsApp messages were going to {where}. Pointed them back to this server."
-    db.log("error", text + " (" + "; ".join(changed) + ")")
-    db.notify("alert", text, "/activity")
-    db.set_setting("webhook_check", {"ok": True, "at": db.iso(), "text": text})
-    return "fixed"
+        db.notify("alert", text + " Send a test message.", "/activity")
+    elif r["ok"]:
+        text = "WhatsApp is set to send messages to this server"
+    else:
+        text = "WhatsApp delivery has a problem (details below)"
+        db.log("error", text + ": " + " | ".join(r["lines"]))
+    db.set_setting("webhook_check", {"ok": r["ok"], "at": db.iso(), "text": text, "lines": r["lines"]})
+    return text
 
 
 async def _webhook_loop() -> None:
