@@ -246,7 +246,7 @@ async def ensure_presenter() -> str:
     avatars, voices = await heygen_choices()
     note = []
     if not s["heygen_avatar_id"]:
-        pool = [a for a in avatars if a["gender"] == "male" and a["cheap"]] or avatars
+        pool = shortlist(avatars, voices)[0] or [a for a in avatars if a["gender"] == "male" and a["cheap"]] or avatars
         if not pool:
             raise RuntimeError("HeyGen returned no presenters")
         a = pool[0]
@@ -256,7 +256,7 @@ async def ensure_presenter() -> str:
             db.set_setting("heygen_voice_id", a["voice_id"])
             note.append(f"voice {a['voice_name']}")
     if not db.get_setting("heygen_voice_id"):
-        pool = [v for v in voices if v["gender"] == "male"] or voices
+        pool = shortlist(avatars, voices)[1] or [v for v in voices if v["gender"] == "male"] or voices
         if not pool:
             raise RuntimeError("HeyGen returned no voices")
         db.set_setting("heygen_voice_id", pool[0]["id"])
@@ -577,6 +577,40 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
     voices.sort(key=lambda x: (-x["fit"], x["language"].lower(), x["name"].lower()))
     _choices_cache.update(data=(avatars, voices), at=db.now())
     return avatars, voices
+
+
+PICK_MAX = 10
+
+
+def _indian(a: dict) -> bool:
+    return _has(" ".join([a["name"], " ".join(a.get("tags") or []), a.get("voice_name") or ""]), INDIAN_HINTS)
+
+
+def _hinglish_voice(v: dict) -> bool:
+    lang = (v.get("language") or "").lower()
+    return "hi" in lang.split() or "hindi" in lang or "en-in" in lang or _has(
+        f"{v['name']} {' '.join(v.get('tags') or [])}", INDIAN_HINTS)
+
+
+def shortlist(avatars: list[dict], voices: list[dict], avatar_id: str = "", voice_id: str = "") -> tuple[list, list]:
+    """Saurabh's picker: at most 10 cheapest (Avatar III) presenters that look Indian, and at most 10 voices that
+    suit Hindi + English. Indian-looking is a guess from names; if fewer than 10, cheap men fill up the list and
+    are marked 'check photo'. The current choice is always shown first."""
+    cheap = [a for a in avatars if a.get("cheap")]
+    picked = [dict(a, guess=False) for a in cheap if _indian(a)]
+    if len(picked) < PICK_MAX:
+        ids = {a["id"] for a in picked}
+        picked += [dict(a, guess=True) for a in cheap if a["gender"] == "male" and a["id"] not in ids]
+    picked = picked[:PICK_MAX]
+    vo = [v for v in voices if _hinglish_voice(v)]
+    vo.sort(key=lambda v: (v["gender"] != "male", -v["fit"]))
+    vo = vo[:PICK_MAX]
+    for lst, all_, cur in ((picked, avatars, avatar_id), (vo, voices, voice_id)):
+        if cur and not any(x["id"] == cur for x in lst):
+            now = next((x for x in all_ if x["id"] == cur), None)
+            if now:
+                lst.insert(0, dict(now, guess=False, current=True))
+    return picked, vo
 
 
 async def daily_tick() -> None:

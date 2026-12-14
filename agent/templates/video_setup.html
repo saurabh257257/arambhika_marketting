@@ -29,14 +29,7 @@
 {% if avatars %}
 <div class="card">
   <div class="row between"><h2>1. Pick the presenter</h2><a class="small" href="/videos/setup?refresh=1">Reload list from HeyGen</a></div>
-  <p class="muted small">Tap a photo to choose it. Tap <b>Watch</b> to see the free HeyGen sample. Shown first: men whose name or voice suggests India, in business clothes where HeyGen says so.
-    HeyGen has no "country" field, so check the photo. <span class="tag ok">Cheapest</span> ones work with Avatar III (about $0.30 per 30 second Short); <span class="tag warn">Costs more</span> ones need a newer engine ($1.50 to $3.50 per Short).</p>
-  <div class="row picker-filter" data-for="av">
-    <label class="chip"><input type="radio" name="_avshow" value="suggested" {{ 'checked' if n_av }}> Suggested ({{ n_av }})</label>
-    <label class="chip"><input type="radio" name="_avshow" value="male" {{ 'checked' if not n_av }}> All men</label>
-    <label class="chip"><input type="radio" name="_avshow" value="all"> Everyone ({{ avatars|length }})</label>
-    <input type="search" placeholder="Search name" data-search="av">
-  </div>
+  <p class="muted small">Up to 10 presenters that look Indian and use the cheapest engine (about $0.30 per 30 second Short). Tap a photo to choose, <b>Watch</b> for HeyGen's free sample. HeyGen has no country field, so ones marked <span class="tag">check photo</span> are a guess.</p>
   <div class="pick-grid" id="av-list">
   {% for a in avatars %}
     <div class="pick-card" data-gender="{{ a.gender }}" data-suggested="{{ 1 if a.suggested else 0 }}" data-name="{{ a.name|lower }}">
@@ -44,9 +37,9 @@
         <input type="radio" name="heygen_avatar_id" value="{{ a.id }}" {{ 'checked' if settings.heygen_avatar_id == a.id }}>
         <span class="thumb">{% if a.image %}<img src="{{ a.image }}" alt="" loading="lazy">{% endif %}</span>
         <span class="small"><b>{{ a.name }}</b><br>
-          {% if a.suggested %}<span class="tag ok">Suggested</span> {% endif %}
+          {% if a.current %}<span class="tag">Now using</span> {% endif %}
           {% if a.cheap %}<span class="tag ok">Cheapest</span> {% else %}<span class="tag warn" title="{{ a.engine_note }}">Costs more: {{ a.engine_note or 'newer engine' }}</span> {% endif %}
-          {% for t in a.tags[:2] %}<span class="tag">{{ t }}</span> {% endfor %}</span>
+          {% if a.guess %}<span class="tag">check photo</span>{% endif %}</span>
       </label>
       <div class="row">
         {% if a.video %}<button type="button" class="small" data-video="{{ a.video }}">▶ Watch</button>{% endif %}
@@ -55,29 +48,23 @@
     </div>
   {% endfor %}
   </div>
-  <p class="muted small" data-empty="av" hidden>Nothing matches. Try "All men" or clear the search.</p>
+  {% if not avatars %}<p class="muted small">HeyGen lists no cheap presenters right now. <a href="/videos/setup?refresh=1">Reload</a>.</p>{% endif %}
 </div>
 
 <div class="card">
   <h2>2. Pick the voice</h2>
-  <p class="muted small">Tap <b>▶</b> to listen. Shown first: male voices with an Indian name or Indian English / Hindi. Choose one that sounds like a confident sales person.</p>
-  <div class="row picker-filter" data-for="vo">
-    <label class="chip"><input type="radio" name="_voshow" value="suggested" {{ 'checked' if n_vo }}> Suggested ({{ n_vo }})</label>
-    <label class="chip"><input type="radio" name="_voshow" value="male" {{ 'checked' if not n_vo }}> All men</label>
-    <label class="chip"><input type="radio" name="_voshow" value="all"> Everyone ({{ voices|length }})</label>
-    <input type="search" placeholder="Search name or language" data-search="vo">
-  </div>
+  <p class="muted small">Up to 10 voices for Hindi + English mix (Hindi or Indian English), men first. Tap <b>▶</b> to listen.</p>
   <div id="vo-list" class="voice-list">
   {% for v in voices %}
     <div class="voice-row" data-gender="{{ v.gender }}" data-suggested="{{ 1 if v.suggested else 0 }}" data-name="{{ (v.name ~ ' ' ~ v.language)|lower }}">
       {% if v.preview %}<button type="button" class="small" data-audio="{{ v.preview }}" aria-label="Listen">▶</button>{% else %}<span class="small muted">no sample</span>{% endif %}
       <label class="row"><input type="radio" name="heygen_voice_id" value="{{ v.id }}" {{ 'checked' if settings.heygen_voice_id == v.id }} style="width:auto">
         <span><b>{{ v.name }}</b> <span class="muted small">{{ v.language }} · {{ v.gender or '?' }}</span>
-        {% if v.suggested %}<span class="tag ok">Suggested</span>{% endif %}</span></label>
+        {% if v.current %}<span class="tag">Now using</span>{% endif %}</span></label>
     </div>
   {% endfor %}
   </div>
-  <p class="muted small" data-empty="vo" hidden>Nothing matches. Try "All men" or clear the search.</p>
+  {% if not voices %}<p class="muted small">No Hindi or Indian English voices found. <a href="/videos/setup?refresh=1">Reload</a>.</p>{% endif %}
 </div>
 <div class="card row between"><span class="muted small">Picked a presenter and a voice? Save to use them for every Short.</span><button class="primary">Save choice</button></div>
 {% else %}
@@ -91,25 +78,6 @@
 </form>
 <script>
 (function () {
-  function apply(kind) {
-    const show = (document.querySelector(`input[name=_${kind}show]:checked`) || {}).value || "all";
-    const q = (document.querySelector(`[data-search=${kind}]`).value || "").trim().toLowerCase();
-    let shown = 0;
-    document.querySelectorAll(`#${kind}-list > div`).forEach((el) => {
-      const chosen = el.querySelector("input[type=radio]").checked;
-      let ok = show === "all" || (show === "male" && el.dataset.gender === "male") || (show === "suggested" && el.dataset.suggested === "1");
-      if (q) ok = el.dataset.name.includes(q);
-      el.hidden = !(ok || chosen);
-      if (!el.hidden) shown++;
-    });
-    document.querySelector(`[data-empty=${kind}]`).hidden = shown > 0;
-  }
-  ["av", "vo"].forEach((kind) => {
-    if (!document.getElementById(`${kind}-list`)) return;
-    document.querySelectorAll(`input[name=_${kind}show]`).forEach((r) => r.addEventListener("change", () => apply(kind)));
-    document.querySelector(`[data-search=${kind}]`).addEventListener("input", () => apply(kind));
-    apply(kind);
-  });
   let audio = null;
   document.addEventListener("click", (e) => {
     const b = e.target.closest("button");
@@ -137,7 +105,6 @@
       const r = document.querySelector(`input[name=heygen_voice_id][value="${CSS.escape(b.dataset.usevoice)}"]`);
       if (r) {
         r.checked = true;
-        apply("vo");
         r.closest(".voice-row").scrollIntoView({ behavior: "smooth", block: "center" });
       }
       b.closest(".pick-card").querySelector("input[type=radio]").checked = true;
