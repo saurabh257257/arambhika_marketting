@@ -23,6 +23,9 @@ def test_video_flow(monkeypatch, claude):
 
     def handler(request: httpx.Request):
         calls.append(request.url.path)
+        if request.url.path == "/v3/avatars/looks/av1":
+            return httpx.Response(200, json={"data": {"id": "av1", "name": "R", "avatar_type": "studio_avatar",
+                                                      "supported_api_engines": ["avatar_iii", "avatar_iv"]}})
         if request.url.path == "/v3/videos":
             body = json.loads(request.content)
             assert body["type"] == "avatar" and body["aspect_ratio"] == "9:16" and body["resolution"] == "1080p"
@@ -114,7 +117,8 @@ def test_heygen_choices_put_indian_men_first(monkeypatch):
     config.set_values({"HEYGEN_API_KEY": "hg"})
     fake_heygen(monkeypatch)
     avatars, voices = asyncio.run(video.heygen_choices())
-    assert [a["id"] for a in avatars if a["suggested"]] == ["a_rahul", "a_leo"]
+    assert [a["id"] for a in avatars if a["suggested"]] == ["a_rahul"]  # a_leo needs a costlier engine
+    assert [a["id"] for a in avatars if not a["cheap"]] == ["a_leo", "a_tom"]
     assert avatars[0]["id"] == "a_rahul" and avatars[0]["voice_name"] == "Prabhat - Professional"
     assert {v["id"] for v in voices if v["suggested"]} == {"v_prabhat", "v_kunal", "v_madhur"}
     assert voices[0]["id"] == "v_prabhat"  # Indian English first
@@ -294,6 +298,8 @@ def test_failed_video_retries_with_valid_idempotency_key(monkeypatch):
     keys = []
 
     def handler(request: httpx.Request):
+        if request.url.path == "/v3/avatars/looks/a_rahul":
+            return httpx.Response(404, json={"error": {"code": "not_found", "message": "x"}})
         if request.url.path == "/v3/videos":
             keys.append(request.headers["Idempotency-Key"])
             assert json.loads(request.content)["title"] == title
@@ -310,3 +316,32 @@ def test_failed_video_retries_with_valid_idempotency_key(monkeypatch):
     assert keys and all(re.fullmatch(r"[A-Za-z0-9_\-:.]{1,255}", k) for k in keys)
     v = video.get(1)
     assert v["status"] == "rendering" and v["heygen_id"] == "hv5" and v["error"] == ""
+
+
+def test_avatar6_only_presenter_is_stopped_before_spending(monkeypatch):
+    video.init()
+    config.set_values({"HEYGEN_API_KEY": "hg"})
+    db.set_setting("heygen_avatar_id", "a6")
+    db.set_setting("heygen_voice_id", "v1")
+    with db.connect() as c:
+        c.execute("INSERT INTO videos(day,title,script,status,created_at,updated_at) VALUES('d','Busbar','Short one.','failed',?,?)",
+                  (db.iso(), db.iso()))
+    sent = []
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/v3/avatars/looks/a6":
+            return httpx.Response(200, json={"data": {"id": "a6", "name": "Six", "avatar_type": "studio_avatar",
+                                                      "supported_api_engines": ["heygen-avatar-6", "heygen-avatar-6-turbo"]}})
+        if request.url.path == "/v3/videos":
+            sent.append(json.loads(request.content)["engine"])
+            return httpx.Response(200, json={"data": {"video_id": "h6", "status": "waiting"}})
+        raise AssertionError(request.url)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(video.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler)))
+    video._choices_cache.clear()
+    asyncio.run(video.render(1))
+    v = video.get(1)
+    assert sent == [] and v["status"] == "script_ready" and "Avatar 6 Turbo" in v["error"]
+    db.set_setting("heygen_engine", "auto")
+    asyncio.run(video.render(1))
+    assert sent == [{"type": "heygen-avatar-6-turbo"}] and video.get(1)["status"] == "rendering"
