@@ -264,11 +264,13 @@ def test_30_second_limit(monkeypatch, claude):
     vid = asyncio.run(video.make_script("p1"))
     assert video.word_count(video.get(vid)["script"]) <= video.MAX_WORDS
     assert video.get(vid)["script"] == short
-    # a long script edited by hand is not sent to HeyGen
-    video.update(vid, script=long)
+    # a long script approved by hand is shortened and waits for approval again, not sent to HeyGen
+    claude([("video_script", dict(base, script=short))])
+    video.update(vid, script=long, status="failed")
     asyncio.run(video.render(vid))
     v = video.get(vid)
-    assert v["status"] == "script_ready" and "30 seconds" in v["error"] and not v["heygen_id"]
+    assert v["status"] == "script_ready" and "under 30 seconds" in v["error"] and not v["heygen_id"]
+    assert v["script"] == short
     s = video.shorten(long + " Second. Third sentence here.")
     assert video.word_count(s) <= video.MAX_WORDS and s.endswith("Third sentence here.")
 

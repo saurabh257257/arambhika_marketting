@@ -136,8 +136,17 @@ async def _video_loop() -> None:
 
 
 async def _warm_heygen() -> None:
-    """Load the HeyGen presenter and voice lists once at start, so the picker page opens fast."""
+    """Load the HeyGen presenter and voice lists once at start, so the picker page opens fast.
+    Also shortens scripts written before the 30-second rule."""
     await asyncio.sleep(30)
+    with db.connect() as c:
+        long = [r["id"] for r in c.execute("SELECT id, script FROM videos WHERE status IN ('script_ready','failed') "
+                                           "AND script!='' AND video_url=''") if video.word_count(r["script"]) > video.MAX_WORDS]
+    for vid in long:
+        try:
+            await video.shorten_waiting(vid)
+        except Exception as e:
+            db.log("error", f"Could not shorten video {vid}: {e}")
     if config.is_set("HEYGEN_API_KEY"):
         try:
             await video.heygen_choices()
