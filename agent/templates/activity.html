@@ -1,5 +1,14 @@
-{% extends "base.html" %}{% block body %}
-<form class="row" method="get"><select name="kind" onchange="this.form.submit()"><option value="">All</option>
-{% for k in ['whatsapp','guard','error','security','system','kb','products'] %}<option {{ 'selected' if kind == k }}>{{ k }}</option>{% endfor %}</select></form>
+{% extends "base.html" %}{% block title %}Activity · Arambhika{% endblock %}{% block body %}
+<section class="card">
+  <h2>Is everything working?</h2>
+  <p>Last WhatsApp received: <b>{{ health.last_in|local or 'never' }}</b><br>
+     Last reply sent: <b>{{ health.last_sent|local or 'never' }}</b><br>
+     Last problem: {% if health.last_error %}<b class="error">{{ health.last_error.ts|local }}</b> {{ health.last_error.text }}{% else %}<b>none</b>{% endif %}<br>
+     Who gets replies: <b>{{ 'everyone' if settings.audience == 'everyone' else 'test numbers only' }}</b>{% if settings.kill_switch %} · <b class="error">kill switch ON</b>{% endif %}</p>
+</section>
+<form class="row" method="get">
+  <a class="{{ 'primary' if kind == 'problems' }} button" href="/activity?kind=problems">Only problems</a>
+  <select name="kind" onchange="this.form.submit()"><option value="">All</option>
+{% for k in ['whatsapp','agent','guard','error','security','system','kb','products','video'] %}<option {{ 'selected' if kind == k }}>{{ k }}</option>{% endfor %}</select></form>
 <table><tbody>{% for a in rows %}<tr><td class="nowrap"><time>{{ a.ts|local }}</time></td><td><span class="tag">{{ a.kind }}</span></td><td>{{ a.text }}</td></tr>
 {% else %}<tr><td class="muted">Nothing yet.</td></tr>{% endfor %}</tbody></table>{% endblock %}

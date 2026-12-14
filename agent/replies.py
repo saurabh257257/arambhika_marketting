@@ -9,6 +9,7 @@ from . import brain, core, db, guard, tools, whatsapp
 log = logging.getLogger("agent.replies")
 DEBOUNCE_SECONDS = 6.0
 BUBBLE_GAP_SECONDS = 1.5
+FALLBACK_REPLY = "Hi! Thanks for messaging Arambhika. How can I help you today?"
 PRICE_CONFIRM_LINE = "I'll confirm the exact rate with the team and share it shortly. How much quantity do you need?"
 SAFE_PRICE_REPLY = PRICE_CONFIRM_LINE  # kept for older imports
 
@@ -33,6 +34,7 @@ async def handle_inbound(msg: whatsapp.Inbound) -> None:
         db.update_contact(phone, opted_out=0)  # they wrote again, so they want to talk
         db.log("whatsapp", f"{phone} wrote again after STOP; opt-out cleared")
     if contact["takeover"]:
+        db.log("guard", f"{phone} wrote but you took over this chat, so the agent stayed quiet")
         db.notify("info", f"New message from {contact['name'] or phone} (you are handling this chat)", f"/chats/{phone}")
         return
 
@@ -76,6 +78,9 @@ async def respond(phone: str) -> None:
         db.notify("alert", f"Could not draft a reply for {contact['name'] or phone}: {e}", f"/chats/{phone}")
         return
 
+    db.log("agent", f"Reply for {phone}: {len(result.get('messages') or [])} message(s), "
+                    f"{result.get('usage', {}).get('steps', '?')} step(s), ${result.get('usage', {}).get('usd', 0)}; "
+                    f"looked up: {', '.join(t.split('(')[0] for t in result.get('trace') or []) or 'nothing'}")
     fields = {"lead_score": result["lead_score"], "lead_reason": result["lead_reason"], "summary": result["summary"]}
     if result.get("customer_name") and not contact["name"]:
         fields["name"] = result["customer_name"]
@@ -88,8 +93,11 @@ async def respond(phone: str) -> None:
 
     bubbles = list(result.get("messages") or ([result["reply"]] if result.get("reply") else []))
     if not bubbles:
-        db.log("whatsapp", f"No reply needed for {phone} ({result['intent']})")
-        return
+        if result.get("intent") == "spam":
+            db.log("agent", f"No reply to {phone}: looks like spam")
+            return
+        bubbles = [FALLBACK_REPLY]
+        db.log("agent", f"Agent gave no text for {phone}; sent the standard reply instead")
 
     meta = {k: result.get(k) for k in ("intent", "lead_score", "needs_human", "usage", "trace")}
     bubbles, removed = strip_unverified_prices(bubbles)
@@ -102,7 +110,8 @@ async def respond(phone: str) -> None:
         db.notify("alert", f"{who}: removed unverified price {', '.join(removed)} from the reply.", f"/chats/{phone}")
 
     allowed, reason = guard.can_send(phone)
-    ids = [db.add_message(phone, "out", b, "pending", "agent", meta={**meta, "hold_reason": reason}) for b in bubbles]
+    ids = [db.add_message(phone, "out", b, "pending", "agent", meta={**meta, "hold_reason": reason, "part": n})
+           for n, b in enumerate(bubbles)]
     files = result.get("attachments") or []
     if not allowed:
         db.log("guard", f"Reply to {phone} not sent: {reason}")
@@ -111,8 +120,9 @@ async def respond(phone: str) -> None:
     for n, mid in enumerate(ids):
         if n:
             await asyncio.sleep(BUBBLE_GAP_SECONDS)
-        ok, _ = await send(mid)
+        ok, info = await send(mid, continuation=n > 0)
         if not ok:
+            db.notify("alert", f"Reply to {who} was not sent: {info}", f"/chats/{phone}")
             return
     for f in files:
         if f.get("file_id"):
@@ -158,12 +168,13 @@ async def send_picture_link(phone: str, url: str, caption: str = "") -> tuple[bo
     return ok, err or "sent"
 
 
-async def send(mid: int, *, manual: bool = False, edited_text: str | None = None) -> tuple[bool, str]:
+async def send(mid: int, *, manual: bool = False, edited_text: str | None = None,
+               continuation: bool = False) -> tuple[bool, str]:
     m = db.get_message(mid)
     if m is None or m["direction"] != "out" or m["status"] not in ("pending", "failed", "blocked"):
         return False, "message is not waiting to be sent"
     text = (edited_text or m["body"]).strip()
-    allowed, reason = guard.can_send(m["phone"], manual=manual)
+    allowed, reason = guard.can_send(m["phone"], manual=manual, continuation=continuation)
     if not allowed:
         db.update_message(mid, status="blocked", error=reason, body=text)
         db.log("guard", f"Blocked reply to {m['phone']}: {reason}")

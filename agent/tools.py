@@ -311,7 +311,7 @@ T_SUGGEST = Tool("suggest_knowledge",
 
 REPLY_SCHEMA = _obj({
     "messages": {"type": "array", "items": {"type": "string"},
-                 "description": "1 to 3 WhatsApp messages to send, in order. Empty array if no reply is needed."},
+                 "description": "1 to 3 WhatsApp messages to send, in order. Empty only for spam."},
     "language": {"type": "string", "description": "english, hindi or hinglish"},
     "intent": {"type": "string", "enum": ["price", "product_info", "order", "support", "complaint", "greeting",
                                           "spam", "other"]},

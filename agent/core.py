@@ -131,9 +131,11 @@ async def _create(params: dict[str, Any]) -> Any:
             # If the model declines, the API retries on a fallback model.
             return await client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **params)
         except anthropic.BadRequestError as e:
-            if "fallback" not in str(e).lower():
-                raise
-            _fallback_ok = False
+            # The fallback beta may not accept this request; retry once without it.
+            log.warning("fallback beta refused, retrying without it: %s", e)
+            resp = await client.messages.create(**params)
+            _fallback_ok = False  # plain call works, so skip the beta from now on
+            return resp
     return await client.messages.create(**params)
 
 

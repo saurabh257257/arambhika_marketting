@@ -157,3 +157,37 @@ def test_cost_is_estimated():
     from types import SimpleNamespace
     u = SimpleNamespace(input_tokens=1_000_000, output_tokens=100_000, cache_read_input_tokens=0, cache_creation_input_tokens=0)
     assert abs(core.cost("claude-opus-5-5", u) - 6.0) < 1e-9
+
+
+def test_reply_cap_counts_replies_not_bubbles_and_spares_test_numbers(monkeypatch, claude):
+    sent = setup_send(monkeypatch)
+    db.set_setting("max_replies_per_number_per_day", 1)
+    final = ("reply", {"messages": ["Hi!", "How can I help?"], "language": "english", "intent": "greeting",
+                       "lead_score": 1, "lead_reason": "", "needs_human": False, "customer_name": "", "summary": ""})
+    claude([final], [final])
+    db.set_setting("audience", "everyone")
+    db.set_setting("allowlist", [])
+    run(replies.handle_inbound(whatsapp.parse(payload("hello", "c1", sender="919999900002"))[0]))
+    assert sent == ["Hi!", "How can I help?"]          # two bubbles = one reply, both sent
+    assert db.replies_today("919999900002") == 1
+    db.set_setting("allowlist", ["919999900001"])
+    run(replies.handle_inbound(whatsapp.parse(payload("hello", "c2"))[0]))
+    assert len(sent) == 4                               # test number not limited
+
+
+def test_empty_reply_still_answers(monkeypatch, claude):
+    sent = setup_send(monkeypatch)
+    claude([("reply", {"messages": [], "language": "english", "intent": "greeting", "lead_score": 1,
+                       "lead_reason": "", "needs_human": False, "customer_name": "", "summary": ""})])
+    run(replies.handle_inbound(whatsapp.parse(payload("hello", "e1"))[0]))
+    assert sent == [replies.FALLBACK_REPLY]
+
+
+def test_activity_page_shows_health(monkeypatch):
+    db.log("error", "Reply for 91 failed: boom")
+    db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+    from agent import web
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        r = client.get("/activity?kind=problems")
+    assert "boom" in r.text and "Last WhatsApp received" in r.text

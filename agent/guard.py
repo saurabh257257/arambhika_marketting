@@ -19,7 +19,7 @@ def is_stop(text: str) -> bool:
     return text.strip().lower() in STOP_WORDS
 
 
-def can_send(phone: str, *, manual: bool = False) -> tuple[bool, str]:
+def can_send(phone: str, *, manual: bool = False, continuation: bool = False) -> tuple[bool, str]:
     """Return (allowed, reason). manual=True means Saurabh pressed send himself."""
     s = db.all_settings()
     contact = db.get_contact(phone)
@@ -38,6 +38,7 @@ def can_send(phone: str, *, manual: bool = False) -> tuple[bool, str]:
             return False, "kill switch is on"
         if contact["takeover"]:
             return False, "you took over this chat"
-        if db.sent_today(phone) >= int(s["max_replies_per_number_per_day"]):
+        is_test = phone in {normalize_phone(p) for p in s["allowlist"]}
+        if not is_test and not continuation and db.replies_today(phone) >= int(s["max_replies_per_number_per_day"]):
             return False, "daily limit for this number reached"
     return True, "ok"
