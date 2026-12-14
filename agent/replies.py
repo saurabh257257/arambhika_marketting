@@ -4,12 +4,13 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from . import brain, db, guard, whatsapp
+from . import brain, core, db, guard, tools, whatsapp
 
 log = logging.getLogger("agent.replies")
 DEBOUNCE_SECONDS = 6.0
-SAFE_PRICE_REPLY = ("Thanks for asking! Our team will confirm the exact price for you shortly. "
-                    "Could you share the quantity you need?")
+BUBBLE_GAP_SECONDS = 1.5
+PRICE_CONFIRM_LINE = "I'll confirm the exact rate with the team and share it shortly. How much quantity do you need?"
+SAFE_PRICE_REPLY = PRICE_CONFIRM_LINE  # kept for older imports
 
 
 async def handle_inbound(msg: whatsapp.Inbound) -> None:
@@ -41,11 +42,34 @@ async def handle_inbound(msg: whatsapp.Inbound) -> None:
     await respond(phone)
 
 
+def strip_unverified_prices(bubbles: list[str]) -> tuple[list[str], list[str]]:
+    """Drop only the lines that quote a price not in Zoho or the knowledge base. Returns (bubbles, removed prices)."""
+    out, removed = [], []
+    for b in bubbles:
+        keep = []
+        for line in b.split("\n"):
+            bad = brain.unverified_prices(line)
+            if bad:
+                removed += bad
+            else:
+                keep.append(line)
+        text = "\n".join(keep).strip()
+        if text:
+            out.append(text)
+    if removed:
+        out.append(PRICE_CONFIRM_LINE)
+    return out, removed
+
+
 async def respond(phone: str) -> None:
     s = db.all_settings()
     contact = db.get_contact(phone)
     try:
         result = await brain.draft_reply(phone)
+    except core.BudgetExceeded as e:
+        db.log("error", str(e))
+        db.notify("alert", f"{contact['name'] or phone} wrote, but no reply was drafted: {e}", f"/chats/{phone}")
+        return
     except Exception as e:
         log.exception("draft failed")
         db.log("error", f"Reply for {phone} failed: {e}")
@@ -62,27 +86,61 @@ async def respond(phone: str) -> None:
     if result["needs_human"]:
         db.notify("alert", f"{who} needs you: {result['summary']}", f"/chats/{phone}")
 
-    reply = (result.get("reply") or "").strip()
-    if not reply:
+    bubbles = list(result.get("messages") or ([result["reply"]] if result.get("reply") else []))
+    if not bubbles:
         db.log("whatsapp", f"No reply needed for {phone} ({result['intent']})")
         return
 
-    meta = {k: result[k] for k in ("intent", "lead_score", "needs_human", "usage")}
-    bad_prices = brain.unverified_prices(reply)
-    if bad_prices:
-        # Never quote a price that is not in Zoho or the knowledge base: send a safe reply, keep the draft for review.
-        db.add_message(phone, "out", reply, "rejected", "agent",
-                       meta={**meta, "hold_reason": f"price not in Zoho: {', '.join(bad_prices)}"})
-        db.notify("alert", f"{who} asked about price; draft quoted unverified {', '.join(bad_prices)}. Sent a safe reply instead.",
-                  f"/chats/{phone}")
-        reply = SAFE_PRICE_REPLY
+    meta = {k: result.get(k) for k in ("intent", "lead_score", "needs_human", "usage", "trace")}
+    bubbles, removed = strip_unverified_prices(bubbles)
+    if removed:
+        # Never quote a price that is not in Zoho or the knowledge base.
+        db.add_message(phone, "out", result["reply"], "rejected", "agent",
+                       meta={**meta, "hold_reason": f"price not in Zoho: {', '.join(removed)}"})
+        tools.add_question(phone, f"Customer asked about price; agent wanted to quote {', '.join(removed)} "
+                                  "which is not in Zoho. What rate should we give?", result["reply"][:400])
+        db.notify("alert", f"{who}: removed unverified price {', '.join(removed)} from the reply.", f"/chats/{phone}")
+
     allowed, reason = guard.can_send(phone)
-    mid = db.add_message(phone, "out", reply, "pending", "agent", meta={**meta, "hold_reason": reason})
-    if allowed:
-        await send(mid)
-    else:
+    ids = [db.add_message(phone, "out", b, "pending", "agent", meta={**meta, "hold_reason": reason}) for b in bubbles]
+    files = result.get("attachments") or []
+    if not allowed:
         db.log("guard", f"Reply to {phone} not sent: {reason}")
-        db.notify("approval", f"Reply to {who} not sent ({reason}). Send it by hand if you want.", f"/chats/{phone}#m{mid}")
+        db.notify("approval", f"Reply to {who} not sent ({reason}). Send it by hand if you want.", f"/chats/{phone}#m{ids[0]}")
+        return
+    for n, mid in enumerate(ids):
+        if n:
+            await asyncio.sleep(BUBBLE_GAP_SECONDS)
+        ok, _ = await send(mid)
+        if not ok:
+            return
+    for f in files:
+        await send_file(phone, f["file_id"], f.get("caption", ""))
+
+
+async def send_file(phone: str, file_id: int, caption: str = "", *, manual: bool = False) -> tuple[bool, str]:
+    """Send a product photo or document from the Knowledge base on WhatsApp."""
+    allowed, reason = guard.can_send(phone, manual=manual)
+    if not allowed:
+        return False, reason
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM product_files WHERE id=?", (file_id,)).fetchone()
+    if not row:
+        return False, "file not found"
+    try:
+        from . import library  # type: ignore
+        ok, wa_id, err = await whatsapp.send_media(phone, library.file_path(row), row["mime"], caption,
+                                                   row["original_name"])
+    except Exception as e:
+        ok, wa_id, err = False, "", str(e)
+    label = f"[file] {row['label'] or row['original_name']}" + (f"\n{caption}" if caption else "")
+    db.add_message(phone, "out", label, "sent" if ok else "failed", "saurabh" if manual else "agent",
+                   wa_id=wa_id or None, kind="file", meta={"file_id": file_id})
+    if not ok:
+        db.log("error", f"File to {phone} failed: {err}")
+        return False, err
+    db.log("whatsapp", f"Sent file {file_id} to {phone}")
+    return True, "sent"
 
 
 async def send(mid: int, *, manual: bool = False, edited_text: str | None = None) -> tuple[bool, str]:

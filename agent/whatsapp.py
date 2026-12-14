@@ -96,3 +96,38 @@ async def mark_read(wa_id: str) -> None:
             )
     except Exception:
         pass
+
+
+async def send_media(phone: str, path, mime: str, caption: str = "", filename: str = "") -> tuple[bool, str, str]:
+    """Upload a file to WhatsApp and send it as image, video or document. Returns (ok, wa_message_id, error)."""
+    token = config.get("WA_ACCESS_TOKEN")
+    number_id = config.get("WA_PHONE_NUMBER_ID")
+    if not token or not number_id:
+        return False, "", "WhatsApp token or phone number ID not set (Keys page)"
+    kind = "image" if mime in ("image/jpeg", "image/png") else "video" if mime in ("video/mp4", "video/3gpp") else "document"
+    base = f"https://graph.facebook.com/{GRAPH_VERSION}/{number_id}"
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            with open(path, "rb") as f:
+                up = await client.post(f"{base}/media", headers=headers,
+                                       data={"messaging_product": "whatsapp", "type": mime},
+                                       files={"file": (filename or "file", f, mime)})
+            media = up.json()
+            if up.status_code >= 400 or "id" not in media:
+                err = media.get("error", {})
+                return False, "", f"upload {err.get('code', up.status_code)}: {err.get('message', up.text[:200])}"
+            obj: dict = {"id": media["id"]}
+            if caption:
+                obj["caption"] = caption[:1000]
+            if kind == "document":
+                obj["filename"] = filename or "file"
+            r = await client.post(f"{base}/messages", headers=headers, json={
+                "messaging_product": "whatsapp", "recipient_type": "individual", "to": phone, "type": kind, kind: obj})
+            data = r.json()
+    except Exception as e:
+        return False, "", f"send failed: {e}"
+    if r.status_code >= 400:
+        err = data.get("error", {})
+        return False, "", f"{err.get('code', r.status_code)}: {err.get('message', r.text[:300])}"
+    return True, (data.get("messages") or [{}])[0].get("id", ""), ""
