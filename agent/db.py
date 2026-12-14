@@ -285,6 +285,15 @@ def sent_today(phone: str | None = None) -> int:
         return c.execute(q, args).fetchone()[0]
 
 
+def replies_today(phone: str) -> int:
+    """Agent replies sent today to one number. A reply split into several messages counts once."""
+    with connect() as c:
+        return c.execute("SELECT COUNT(*) FROM messages WHERE direction='out' AND status='sent' AND author='agent' "
+                         "AND kind='text' AND created_at>=? AND phone=? "
+                         "AND (meta NOT LIKE '%\"part\": %' OR meta LIKE '%\"part\": 0,%' OR meta LIKE '%\"part\": 0}%')",
+                         (start_of_day_utc(), phone)).fetchone()[0]
+
+
 def within_service_window(phone: str) -> bool:
     """WhatsApp allows free-form replies only within 24 h of the customer's last message."""
     contact = get_contact(phone)

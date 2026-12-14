@@ -86,6 +86,11 @@ async def lifespan(app: FastAPI):
     video.init()
     core.init()
     tools.init()
+    if not db.get_setting("audience_everyone_done"):
+        # Saurabh asked on 14 Dec 2026 for automatic replies to everyone. One time only; Settings can change it back.
+        db.set_setting("audience", "everyone")
+        db.set_setting("audience_everyone_done", True)
+        db.log("system", "Replies switched to everyone who messages us (as asked). Change it in Settings.")
     tasks = [asyncio.create_task(_product_loop()), asyncio.create_task(_video_loop())]
     db.log("system", f"Agent started (version {VERSION})")
     yield
@@ -134,7 +139,14 @@ def back(url: str, msg: str = "") -> RedirectResponse:
 
 
 def _spawn(coro) -> None:
-    t = asyncio.create_task(coro)
+    async def guarded():
+        try:
+            await coro
+        except Exception as e:  # background work must never fail silently
+            log.exception("background task failed")
+            db.log("error", f"Background task failed: {type(e).__name__}: {e}")
+            db.notify("alert", f"Something failed in the background: {e}", "/activity?kind=problems")
+    t = asyncio.create_task(guarded())
     _bg.add(t)
     t.add_done_callback(_bg.discard)
 
@@ -665,9 +677,19 @@ async def youtube_reply(v: str = Form(...), cid: str = Form(...), text: str = Fo
 
 @app.get("/activity", response_class=HTMLResponse)
 async def activity(request: Request, kind: str = ""):
+    problems = ("error", "security", "guard")
     with db.connect() as c:
-        rows = c.execute("SELECT * FROM activity WHERE kind LIKE ? ORDER BY id DESC LIMIT 300", (f"%{kind}%",)).fetchall()
-    return render(request, "activity.html", rows=rows, kind=kind)
+        if kind == "problems":
+            rows = c.execute("SELECT * FROM activity WHERE kind IN (?,?,?) ORDER BY id DESC LIMIT 300", problems).fetchall()
+        else:
+            rows = c.execute("SELECT * FROM activity WHERE kind LIKE ? ORDER BY id DESC LIMIT 300", (f"%{kind}%",)).fetchall()
+        health = {
+            "last_in": c.execute("SELECT MAX(created_at) FROM messages WHERE direction='in'").fetchone()[0],
+            "last_sent": c.execute("SELECT MAX(created_at) FROM messages WHERE direction='out' AND status='sent'").fetchone()[0],
+            "last_error": c.execute("SELECT ts, text FROM activity WHERE kind IN (?,?,?) ORDER BY id DESC LIMIT 1",
+                                    problems).fetchone(),
+        }
+    return render(request, "activity.html", rows=rows, kind=kind, health=health)
 
 
 # ----- settings -----
