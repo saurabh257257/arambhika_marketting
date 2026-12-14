@@ -187,23 +187,24 @@ def test_empty_reply_sends_nothing_and_alerts(monkeypatch, claude):
 
 def test_server_takes_back_whatsapp_webhook(monkeypatch):
     import httpx
-    from agent import web
+    from agent import config as cfg, web
+    cfg.set_values({"META_APP_SECRET": "testsecret"})
     posted = []
 
     def handler(req: httpx.Request):
         p = req.url.path
         if p.endswith("/debug_token"):
-            return httpx.Response(200, json={"data": {"app_id": "APP", "granular_scopes": [
+            return httpx.Response(200, json={"data": {"app_id": "APP", "is_valid": True, "granular_scopes": [
                 {"scope": "whatsapp_business_management", "target_ids": ["W1", "W2"]}]}})
         if p.endswith("/APP/subscriptions") and req.method == "GET":
             return httpx.Response(200, json={"data": [{"object": "whatsapp_business_account",
                                                        "callback_url": "https://agent.example/webhook/whatsapp",
                                                        "fields": [{"name": "messages"}]}]})
-        if p.endswith("/W1/subscribed_apps") and req.method == "GET":
-            return httpx.Response(200, json={"data": [{"whatsapp_business_api_data": {"name": "Arambhika Chat Agent", "id": "A"},
+        if p.endswith("/W1/subscribed_apps") and req.method == "GET":   # hijacked by an old bot
+            return httpx.Response(200, json={"data": [{"whatsapp_business_api_data": {"name": "Arambhika Chat Agent", "id": "APP"},
                                                        "override_callback_uri": "https://old-laptop.lhr.life/webhook"}]})
-        if p.endswith("/W2/subscribed_apps") and req.method == "GET":
-            return httpx.Response(200, json={"data": [{"whatsapp_business_api_data": {"name": "Arambhika Chat Agent", "id": "A"}}]})
+        if p.endswith("/W2/subscribed_apps") and req.method == "GET":   # our app not subscribed at all
+            return httpx.Response(200, json={"data": [{"whatsapp_business_api_data": {"name": "Zoho", "id": "Z"}}]})
         if p.endswith("/subscribed_apps") and req.method == "POST":
             posted.append((p, req.content.decode()))
             return httpx.Response(200, json={"success": True})
@@ -211,10 +212,11 @@ def test_server_takes_back_whatsapp_webhook(monkeypatch):
     real = httpx.AsyncClient
     monkeypatch.setattr(whatsapp.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     db.set_setting("public_webhook_url", "https://agent.example/webhook/whatsapp")
-    assert run(web.check_webhook()) == "fixed"
-    assert len(posted) == 1 and posted[0][0].endswith("/W1/subscribed_apps")
+    assert run(web.check_webhook()).startswith("Fixed WhatsApp delivery")
+    assert [p for p, _ in posted] == ["/v26.0/W1/subscribed_apps", "/v26.0/W2/subscribed_apps"]
     assert "override_callback_uri=https%3A%2F%2Fagent.example%2Fwebhook%2Fwhatsapp" in posted[0][1]
-    assert "old-laptop" in db.get_setting("webhook_check")["text"]
+    check = db.get_setting("webhook_check")
+    assert check["ok"] and any("Zoho" in line for line in check["lines"])
 
 
 def test_activity_page_shows_health(monkeypatch):

@@ -5,6 +5,7 @@
      Last reply sent: <b>{{ health.last_sent|local or 'never' }}</b><br>
      Last problem: {% if health.last_error %}<b class="error">{{ health.last_error.ts|local }}</b> {{ health.last_error.text }}{% else %}<b>none</b>{% endif %}<br>
      WhatsApp messages: {% if health.webhook.text %}<b class="{{ '' if health.webhook.ok else 'error' }}">{{ health.webhook.text }}</b> <span class="muted small">({{ health.webhook.at|local }})</span>{% else %}<b>not checked yet</b>{% endif %}
+       {% if health.webhook.lines %}<details><summary class="small">Details</summary><ul class="small">{% for l in health.webhook.lines %}<li>{{ l }}</li>{% endfor %}</ul></details>{% endif %}
        <form method="post" action="/whatsapp/check" class="inline"><button class="small">Check now</button></form><br>
      Who gets replies: <b>{{ 'everyone' if settings.audience == 'everyone' else 'test numbers only' }}</b>{% if settings.kill_switch %} · <b class="error">kill switch ON</b>{% endif %}</p>
 </section>
