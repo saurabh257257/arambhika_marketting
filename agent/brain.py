@@ -22,7 +22,10 @@ Mixed -> mix the same way. Look at their latest message to decide.
 - Answer EVERY question in their message(s).
 - Do not repeat greetings already said in this chat. Use their name only now and then.
 - End with at most one short question that moves the sale (quantity, cell type, city, use), when it fits.
-- WhatsApp formatting: *bold* only, sparingly. Emojis: at most one, only if the customer uses them.
+- WhatsApp formatting (plain WhatsApp, never Markdown): *single asterisks* for bold (product names), \
+"• " at the start of each product line, one product per line like "• *Nickel Strip Pure 8x0.15* - Rs 1450/kg". \
+A link goes alone on its own line as the plain https address (never [text](link), never <link>), at most 2 links. \
+Blank line between the answer and the closing question. Emojis: at most one, only if the customer uses them.
 - Copy the style of Saurabh's own replies shown below when there are any.
 
 How you work:
@@ -37,8 +40,11 @@ search_knowledge for policies (GST, delivery, payment, MOQ, warranty, location).
 - Prices: quote only list prices exactly as the tools show them (Rs amount, GST extra as applicable). For bulk or \
 custom rates, use ask_saurabh and tell the customer you will confirm.
 - When you do not know something, use ask_saurabh for that point and still answer the rest yourself.
-- Send a photo or file (send_file / send_product_picture) only when the customer asks for one, and only one. \
-A product link inside the text is fine.
+- Photos: when the customer asks for a photo or picture, call send_product_picture for the best matching product \
+(one) and also put that product's page link in your message. Files/datasheets (send_file) only when asked, one. \
+Product links: only the arambhika.com product link the tools give you.
+- Be fast: you already have the full product list; answer straight from it. Use tools only for details, photos, \
+files or policies you do not already have.
 - Save useful facts about the customer with save_customer_note (city, business, cells, monthly quantity).
 - Complaints, refunds, payment problems, an existing order, an angry customer, or someone asking for a person: \
 reply kindly that Saurabh/the team will call or message them soon, and set needs_human.
@@ -70,7 +76,6 @@ def relevant_products(text: str, limit: int = 12) -> list[dict[str, Any]]:
 
 def product_lines(products: list[dict[str, Any]]) -> str:
     from . import library
-    base = db.get_setting("store_product_url")
     extra = library.extras([str(p["id"]) for p in products if p.get("id")])
     lines = []
     for p in products:
@@ -79,7 +84,7 @@ def product_lines(products: list[dict[str, Any]]) -> str:
         if lo:
             price = f" | Rs {lo:g}" + (f"-{hi:g}" if hi and hi != lo else "") + " (list price, GST extra as applicable)"
         stock = f" | stock {st:g}" if st is not None else ""
-        link = f" | {base}{p['url']}" if p.get("url") else ""
+        link = f" | {library.product_link(p)}" if p.get("url") else ""
         lines.append(f"- {p['name']} [{p['category']}]{price}{stock}{link}")
         x = extra.get(str(p.get("id")), {})
         if x.get("notes"):
@@ -176,7 +181,7 @@ async def draft_reply(phone: str | None, test_question: str | None = None) -> di
     recent_customer_text = " ".join(m["content"] for m in messages if m["role"] == "user")[-2000:]
     ctx = core.Context(task="whatsapp" if phone else "test", phone=phone)
     res = await core.run(ctx.task, _system(phone, recent_customer_text), messages, tools.SALES_TOOLS, ctx,
-                         max_turns=int(db.get_setting("agent_max_steps") or 8))
+                         max_turns=min(int(db.get_setting("agent_max_steps") or 5), 5))
     data = res.final
     raw = data.get("messages") or []
     if isinstance(raw, str):  # be forgiving if the model sends one string

@@ -332,3 +332,27 @@ def test_files_only_when_customer_asks(monkeypatch, claude):
     assert replies.asked_for_file("photo bhejo") and not replies.asked_for_file("nickel ke product batao")
     run(replies.handle_inbound(whatsapp.parse(payload("nickel ke product batao", "f1"))[0]))
     assert sent == ["Haan ji, available hai."]
+
+
+def test_whatsapp_format_and_links():
+    from agent import library
+    t = replies.whatsapp_format("## Options\n- **Pure 8x0.15** - Rs 1450/kg\n1. Plated\n\n\n"
+                                "[Pure strip](https://www.arambhika.com/product/x) <https://www.arambhika.com/product/y>")
+    assert t == ("*Options*\n• *Pure 8x0.15* - Rs 1450/kg\n• Plated\n\nPure strip:\n"
+                 "https://www.arambhika.com/product/x https://www.arambhika.com/product/y")
+    db.set_setting("store_product_url", "https://www.arambhika.com/products/")
+    tools.init()  # fixes the old wrong /products/ start
+    assert library.product_link({"url": "nickel-strip-plated-1p-8x0-30-mm"}) == \
+        "https://www.arambhika.com/product/nickel-strip-plated-1p-8x0-30-mm"
+    assert library.zoho_image_url({"image_doc_id": "4027527000000116648", "image_name": "NPT4 Image.jpeg"}) == \
+        "https://www.arambhika.com/zimg/4027527000000116648/NPT4%20Image.jpeg"
+
+
+def test_add_question_and_answer_by_hand():
+    db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+    from agent import web
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        r = client.post("/questions/add", data={"question": "Pune delivery kitne din?", "answer": "3-4 din, ji."})
+        assert r.status_code == 200 and "Teach the agent" in r.text
+    assert "Pune delivery kitne din?" in brain.knowledge_text() and "3-4 din" in brain.knowledge_text()

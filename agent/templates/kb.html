@@ -34,7 +34,7 @@
 <details class="card" id="test" {{ 'open' if test }}><summary><b>Try a question</b> <span class="muted small">see how the agent would answer</span></summary>
   <form method="post" action="/kb/test#test" class="row"><input name="question" placeholder="Ask like a customer, e.g. 18650 cell price?" value="{{ test.q if test else '' }}" required><button class="primary">Ask</button></form>
   {% if test %}{% if test.r.error %}<p class="error">{{ test.r.error }}</p>{% else %}
-  <div class="msg out">{% for b in test.r.messages or [test.r.reply] %}<div class="body">{{ b }}</div>{% endfor %}<small>{{ 'Would hand this to you' if test.r.needs_human else 'Agent can handle this' }} · lead score {{ test.r.lead_score }}</small></div>
+  <div class="msg out">{% for b in test.r.messages or [test.r.reply] %}<div class="body">{{ b|wa }}</div>{% endfor %}<small>{{ 'Would hand this to you' if test.r.needs_human else 'Agent can handle this' }} · lead score {{ test.r.lead_score }}</small></div>
   {% if test.r.trace %}<p class="muted small">Looked up: {{ test.r.trace|join(' · ') }}</p>{% endif %}
   {% if test.r.attachments %}<p class="muted small">Would also send {{ test.r.attachments|length }} file(s).</p>{% endif %}
   {% if test.r.questions %}<p class="muted small">Asked you {{ test.r.questions|length }} question(s) on the <a href="/questions">Questions</a> page.</p>{% endif %}{% endif %}{% endif %}

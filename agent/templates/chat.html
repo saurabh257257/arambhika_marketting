@@ -27,7 +27,7 @@
       </form>
       <small>{{ m.status }}{% if m.error %}: {{ m.error }}{% elif meta.hold_reason and meta.hold_reason != 'ok' %} ({{ meta.hold_reason }}){% endif %}</small>
     {% else %}
-      <div class="body">{{ m.body }}</div>
+      <div class="body">{{ m.body|wa }}</div>
       <small>{{ m.author }} · {{ m.created_at|local }}{% if m.status not in ['received','sent'] %} · {{ m.status }}{% endif %}{% if m.error %}: {{ m.error }}{% endif %}</small>
       {% if m.direction == 'out' and m.author == 'agent' and m.kind != 'file' %}
       <details class="teach"><summary class="small">Teach</summary>
