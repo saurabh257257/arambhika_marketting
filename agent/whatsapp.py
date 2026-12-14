@@ -155,3 +155,99 @@ async def send_image_link(phone: str, url: str, caption: str = "") -> tuple[bool
         err = data.get("error", {})
         return False, "", f"{err.get('code', r.status_code)}: {err.get('message', r.text[:300])}"
     return True, (data.get("messages") or [{}])[0].get("id", ""), ""
+
+
+# ---------- webhook ownership ----------
+# Meta forwards incoming WhatsApp messages to one callback URL per app subscription. An old test bot can
+# set an "override" URL that wins over the app's own URL. These helpers let the server see where messages
+# go and point them back here.
+
+async def _graph(method: str, path: str, **kw) -> dict:
+    token = config.get("WA_ACCESS_TOKEN")
+    if not token:
+        raise RuntimeError("WhatsApp token not set (Keys page)")
+    async with httpx.AsyncClient(timeout=20) as client:
+        r = await client.request(method, f"https://graph.facebook.com/{GRAPH_VERSION}/{path.lstrip('/')}",
+                                 headers={"Authorization": f"Bearer {token}"}, **kw)
+    data = r.json()
+    if r.status_code >= 400:
+        err = data.get("error", {})
+        raise RuntimeError(f"Meta {err.get('code', r.status_code)}: {err.get('message', r.text[:200])}")
+    return data
+
+
+async def _token_info() -> dict:
+    token = config.get("WA_ACCESS_TOKEN")
+    return (await _graph("GET", "debug_token", params={"input_token": token})).get("data") or {}
+
+
+async def app_callback(our_url: str, fix: bool) -> dict:
+    """The app-level webhook URL (Meta app settings). Needs the app secret. Fixes it if it points elsewhere."""
+    secret = config.get("META_APP_SECRET")
+    app_id = str((await _token_info()).get("app_id") or "")
+    if not secret or not app_id:
+        return {"checked": False}
+    app_token = f"{app_id}|{secret}"
+    async with httpx.AsyncClient(timeout=20) as client:
+        r = await client.get(f"https://graph.facebook.com/{GRAPH_VERSION}/{app_id}/subscriptions",
+                             params={"access_token": app_token})
+        data = r.json()
+        if r.status_code >= 400:
+            return {"checked": False, "error": str(data.get("error", {}).get("message", r.text[:200]))}
+        sub = next((x for x in data.get("data", []) if x.get("object") == "whatsapp_business_account"), None)
+        current = (sub or {}).get("callback_url", "")
+        if current.rstrip("/") == our_url.rstrip("/"):
+            return {"checked": True, "ok": True, "url": current}
+        if fix:
+            fields = ",".join(f.get("name", "") for f in (sub or {}).get("fields", []) if f.get("name")) or "messages"
+            r2 = await client.post(f"https://graph.facebook.com/{GRAPH_VERSION}/{app_id}/subscriptions",
+                                   data={"object": "whatsapp_business_account", "callback_url": our_url,
+                                         "verify_token": config.get("WA_VERIFY_TOKEN"), "fields": fields,
+                                         "access_token": app_token})
+            if r2.status_code >= 400:
+                return {"checked": True, "ok": False, "url": current, "error": r2.text[:200]}
+            return {"checked": True, "ok": False, "url": current, "fixed": True}
+        return {"checked": True, "ok": False, "url": current}
+
+
+async def business_account_ids() -> list[str]:
+    """WhatsApp business accounts our token can manage (from the token's own scopes)."""
+    data = {"data": await _token_info()}
+    ids: list[str] = []
+    for s in (data.get("data") or {}).get("granular_scopes", []):
+        if s.get("scope") in ("whatsapp_business_management", "whatsapp_business_messaging"):
+            ids += [str(x) for x in s.get("target_ids") or [] if str(x) not in ids]
+    return ids
+
+
+async def webhook_status(our_url: str) -> list[dict]:
+    """For each business account: which apps get its messages and at which URL."""
+    out = []
+    for waba in await business_account_ids():
+        try:
+            data = await _graph("GET", f"{waba}/subscribed_apps")
+        except Exception as e:
+            out.append({"waba": waba, "error": str(e), "apps": []})
+            continue
+        apps = []
+        for a in data.get("data", []):
+            info = a.get("whatsapp_business_api_data") or {}
+            apps.append({"name": info.get("name", ""), "id": info.get("id", ""),
+                         "override": a.get("override_callback_uri", "")})
+        out.append({"waba": waba, "apps": apps})
+    for w in out:
+        w["hijacked"] = [a for a in w["apps"] if a["override"] and a["override"].rstrip("/") != our_url.rstrip("/")]
+    return out
+
+
+async def claim_webhook(our_url: str) -> list[str]:
+    """Point our app's subscription on every business account to this server. Returns what changed."""
+    changed = []
+    for w in await webhook_status(our_url):
+        if w.get("error"):
+            continue
+        for a in w["hijacked"]:
+            await _graph("POST", f"{w['waba']}/subscribed_apps",
+                         data={"override_callback_uri": our_url, "verify_token": config.get("WA_VERIFY_TOKEN")})
+            changed.append(f"{a['name'] or a['id']}: {a['override']} -> {our_url}")
+    return changed

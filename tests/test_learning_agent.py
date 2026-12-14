@@ -175,12 +175,46 @@ def test_reply_cap_counts_replies_not_bubbles_and_spares_test_numbers(monkeypatc
     assert len(sent) == 4                               # test number not limited
 
 
-def test_empty_reply_still_answers(monkeypatch, claude):
+def test_empty_reply_sends_nothing_and_alerts(monkeypatch, claude):
     sent = setup_send(monkeypatch)
     claude([("reply", {"messages": [], "language": "english", "intent": "greeting", "lead_score": 1,
                        "lead_reason": "", "needs_human": False, "customer_name": "", "summary": ""})])
     run(replies.handle_inbound(whatsapp.parse(payload("hello", "e1"))[0]))
-    assert sent == [replies.FALLBACK_REPLY]
+    assert sent == []
+    with db.connect() as c:
+        assert "no reply" in c.execute("SELECT text FROM notifications ORDER BY id DESC").fetchone()["text"]
+
+
+def test_server_takes_back_whatsapp_webhook(monkeypatch):
+    import httpx
+    from agent import web
+    posted = []
+
+    def handler(req: httpx.Request):
+        p = req.url.path
+        if p.endswith("/debug_token"):
+            return httpx.Response(200, json={"data": {"app_id": "APP", "granular_scopes": [
+                {"scope": "whatsapp_business_management", "target_ids": ["W1", "W2"]}]}})
+        if p.endswith("/APP/subscriptions") and req.method == "GET":
+            return httpx.Response(200, json={"data": [{"object": "whatsapp_business_account",
+                                                       "callback_url": "https://agent.example/webhook/whatsapp",
+                                                       "fields": [{"name": "messages"}]}]})
+        if p.endswith("/W1/subscribed_apps") and req.method == "GET":
+            return httpx.Response(200, json={"data": [{"whatsapp_business_api_data": {"name": "Arambhika Chat Agent", "id": "A"},
+                                                       "override_callback_uri": "https://old-laptop.lhr.life/webhook"}]})
+        if p.endswith("/W2/subscribed_apps") and req.method == "GET":
+            return httpx.Response(200, json={"data": [{"whatsapp_business_api_data": {"name": "Arambhika Chat Agent", "id": "A"}}]})
+        if p.endswith("/subscribed_apps") and req.method == "POST":
+            posted.append((p, req.content.decode()))
+            return httpx.Response(200, json={"success": True})
+        raise AssertionError(p)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(whatsapp.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    db.set_setting("public_webhook_url", "https://agent.example/webhook/whatsapp")
+    assert run(web.check_webhook()) == "fixed"
+    assert len(posted) == 1 and posted[0][0].endswith("/W1/subscribed_apps")
+    assert "override_callback_uri=https%3A%2F%2Fagent.example%2Fwebhook%2Fwhatsapp" in posted[0][1]
+    assert "old-laptop" in db.get_setting("webhook_check")["text"]
 
 
 def test_activity_page_shows_health(monkeypatch):

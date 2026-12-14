@@ -9,7 +9,6 @@ from . import brain, core, db, guard, tools, whatsapp
 log = logging.getLogger("agent.replies")
 DEBOUNCE_SECONDS = 6.0
 BUBBLE_GAP_SECONDS = 1.5
-FALLBACK_REPLY = "Hi! Thanks for messaging Arambhika. How can I help you today?"
 PRICE_CONFIRM_LINE = "I'll confirm the exact rate with the team and share it shortly. How much quantity do you need?"
 SAFE_PRICE_REPLY = PRICE_CONFIRM_LINE  # kept for older imports
 
@@ -97,8 +96,9 @@ async def respond(phone: str) -> None:
         if result.get("intent") == "spam":
             db.log("agent", f"No reply to {phone}: looks like spam")
             return
-        bubbles = [FALLBACK_REPLY]
-        db.log("agent", f"Agent gave no text for {phone}; sent the standard reply instead")
+        db.log("error", f"Agent returned no reply for {phone}; nothing sent")
+        db.notify("alert", f"The agent had no reply for {who}. Please answer by hand.", f"/chats/{phone}")
+        return
 
     meta = {k: result.get(k) for k in ("intent", "lead_score", "needs_human", "usage", "trace")}
     bubbles, removed = strip_unverified_prices(bubbles)
