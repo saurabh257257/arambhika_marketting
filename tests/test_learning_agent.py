@@ -1,0 +1,159 @@
+import asyncio
+import json
+
+from fastapi.testclient import TestClient
+
+from agent import auth, brain, core, db, jobs, library, replies, tools, whatsapp
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def payload(text, wa_id, sender="919999900001"):
+    return {"entry": [{"changes": [{"value": {
+        "metadata": {"phone_number_id": "111"},
+        "contacts": [{"wa_id": sender, "profile": {"name": "Ravi"}}],
+        "messages": [{"from": sender, "id": wa_id, "type": "text", "text": {"body": text}}]}}]}]}
+
+
+def setup_send(monkeypatch):
+    sent = []
+
+    async def fake_send(phone, text):
+        sent.append(text)
+        return True, f"out{len(sent)}", ""
+
+    async def fake_media(phone, path, mime, caption="", filename=""):
+        sent.append(f"FILE {filename} {caption}")
+        return True, f"m{len(sent)}", ""
+
+    async def noop(*a, **k):
+        return None
+    monkeypatch.setattr(whatsapp, "send_text", fake_send)
+    monkeypatch.setattr(whatsapp, "send_media", fake_media)
+    monkeypatch.setattr(whatsapp, "mark_read", noop)
+    monkeypatch.setattr(replies, "BUBBLE_GAP_SECONDS", 0)
+    db.set_setting("allowlist", ["919999900001"])
+    return sent
+
+
+def add_product():
+    with db.connect() as c:
+        c.execute("INSERT INTO products(id,name,category,url,min_rate,stock,status,description,updated_at) VALUES"
+                  "('p1','Nickel Strip 0.15mm','Nickel','nickel-strip',120,50,'active','Pure nickel 8mm wide',?)", (db.iso(),))
+
+
+def test_agent_looks_up_answers_all_and_asks_saurabh(monkeypatch, claude):
+    add_product()
+    fid = library.add_file("p1", "strip.jpg", b"jpgdata", "Nickel strip photo")
+    sent = setup_send(monkeypatch)
+    fake = claude(
+        [("search_products", {"query": "nickel strip 0.15"}), ("search_knowledge", {"query": "delivery Pune"})],
+        [("ask_saurabh", {"question": "Delivery time to Pune for 20 kg nickel strip?", "customer_words": "Pune delivery?"}),
+         ("send_file", {"file_id": fid}), ("save_customer_note", {"note": "Pune, battery pack maker"})],
+        [("reply", {"messages": ["Ji, 0.15mm nickel strip available hai, Rs 120 list price (GST extra).",
+                                 "Pune delivery time main team se confirm karke batata hoon. Kitna kg chahiye?"],
+                    "language": "hinglish", "intent": "price", "lead_score": 75, "lead_reason": "asked price and qty",
+                    "needs_human": False, "customer_name": "Ravi", "summary": "Pune pack maker, nickel strip"})],
+    )
+    run(replies.handle_inbound(whatsapp.parse(payload("nickel strip 0.15 rate? Pune delivery kitne din?", "w1"))[0]))
+
+    assert sent[:2] == ["Ji, 0.15mm nickel strip available hai, Rs 120 list price (GST extra).",
+                        "Pune delivery time main team se confirm karke batata hoon. Kitna kg chahiye?"]
+    assert sent[2].startswith("FILE strip.jpg")
+    # tool results went back to Claude
+    first_results = json.dumps(fake.requests[1]["messages"][-1]["content"])
+    assert "Nickel Strip 0.15mm" in first_results and "Rs 120" in first_results
+    with db.connect() as c:
+        q = c.execute("SELECT * FROM questions").fetchone()
+        assert q["phone"] == "919999900001" and "Pune" in q["question"]
+        assert c.execute("SELECT COUNT(*) FROM usage").fetchone()[0] == 3
+    assert "Pune" in db.get_contact("919999900001")["notes"]
+    out = [m for m in db.history("919999900001") if m["direction"] == "out"]
+    assert json.loads(out[0]["meta"])["trace"][0].startswith("search_products")
+
+
+def test_answering_a_question_sends_and_teaches(monkeypatch):
+    sent = setup_send(monkeypatch)
+    db.upsert_contact("919999900001", "Ravi")
+    db.add_message("919999900001", "in", "Pune delivery?", "received", "customer", wa_id="i1")
+    qid = tools.add_question("919999900001", "Delivery time to Pune?")
+    db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+    from agent import web
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        assert "Delivery time to Pune?" in client.get("/questions").text
+        client.post(f"/questions/{qid}/answer", data={"answer": "Pune: 3-4 days by road transport.", "send": "1", "save": "1"})
+        assert client.get("/chats/919999900001").status_code == 200
+    assert sent == ["Pune: 3-4 days by road transport."]
+    assert "Pune: 3-4 days" in brain.knowledge_text()
+
+
+def test_teach_box_saves_for_next_time(monkeypatch):
+    setup_send(monkeypatch)
+    db.upsert_contact("919999900001")
+    db.add_message("919999900001", "in", "MOQ kitna hai?", "received", "customer", wa_id="i2")
+    mid = db.add_message("919999900001", "out", "Team will confirm.", "sent", "agent")
+    db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+    from agent import web
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        client.post(f"/messages/{mid}/teach", data={"answer": "MOQ is 1 kg for nickel strip."})
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM kb WHERE body LIKE 'MOQ is 1 kg%'").fetchone()
+    assert row["title"] == "MOQ kitna hai?" and row["active"] == 1
+    assert "MOQ is 1 kg" in brain._system("919999900001", "moq")[1]["text"]
+
+
+def test_price_line_removed_rest_kept(monkeypatch, claude):
+    add_product()
+    sent = setup_send(monkeypatch)
+    claude([("reply", {"messages": ["Yes we have it.\nSpecial rate Rs 99 for you.", "Which width do you need?"],
+                       "language": "english", "intent": "price", "lead_score": 50, "lead_reason": "",
+                       "needs_human": False, "customer_name": "", "summary": ""})])
+    run(replies.handle_inbound(whatsapp.parse(payload("nickel strip price", "w2"))[0]))
+    assert sent == ["Yes we have it.", "Which width do you need?", replies.PRICE_CONFIRM_LINE]
+    with db.connect() as c:
+        assert c.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 1
+
+
+def test_budget_stops_agent(monkeypatch, claude):
+    sent = setup_send(monkeypatch)
+    fake = claude()
+    db.set_setting("claude_monthly_budget_usd", 1)
+    with db.connect() as c:
+        c.execute("INSERT INTO usage(ts,task,model,input,output,cache_read,cache_write,usd) VALUES(?,?,?,?,?,?,?,?)",
+                  (db.iso(), "whatsapp", "claude-opus-5-5", 0, 0, 0, 0, 1.5))
+    run(replies.handle_inbound(whatsapp.parse(payload("hi", "w3"))[0]))
+    assert sent == [] and fake.requests == []
+    with db.connect() as c:
+        assert "budget" in c.execute("SELECT text FROM notifications ORDER BY id DESC").fetchone()["text"]
+
+
+def test_plain_text_is_nudged_to_final_tool(claude):
+    fake = claude("Hello there!", [("reply", {"messages": ["Hello! How can I help?"], "language": "english",
+                                               "intent": "greeting", "lead_score": 5, "lead_reason": "",
+                                               "needs_human": False, "customer_name": "", "summary": ""})])
+    r = run(brain.draft_reply(None, "hi"))
+    assert r["messages"] == ["Hello! How can I help?"]
+    assert "reply tool" in fake.requests[1]["messages"][-1]["content"]
+
+
+def test_nightly_review_suggests_but_does_not_activate(claude):
+    db.upsert_contact("919999900001")
+    db.add_message("919999900001", "in", "GST bill milega?", "received", "customer", wa_id="i3")
+    db.add_message("919999900001", "out", "Haan ji, GST bill milega.", "sent", "saurabh")
+    claude([("suggest_knowledge", {"title": "Do you give a GST bill?", "answer": "Yes, every order gets a GST invoice."})],
+           [("done", {"summary": "1 item"})])
+    assert run(jobs.nightly_review()) == "1 suggestion(s)"
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM kb WHERE title='Do you give a GST bill?'").fetchone()
+    assert row["active"] == 0
+    assert "GST invoice" not in brain.knowledge_text()
+
+
+def test_cost_is_estimated():
+    from types import SimpleNamespace
+    u = SimpleNamespace(input_tokens=1_000_000, output_tokens=100_000, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    assert abs(core.cost("claude-opus-5-5", u) - 6.0) < 1e-9

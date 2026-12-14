@@ -20,4 +20,42 @@ def isolated(tmp_path, monkeypatch):
                        "ANTHROPIC_API_KEY": "sk-test"})
     config.ensure_generated()
     db.init()
+    from agent import core, library, tools
+    library.init()
+    core.init()
+    tools.init()
     yield
+
+
+class FakeClaude:
+    """Stands in for Claude: each call returns the next scripted turn.
+
+    A turn is a list of (tool_name, input) calls, or a string for plain text.
+    """
+
+    def __init__(self, turns):
+        self.turns = list(turns)
+        self.requests = []
+
+    async def __call__(self, params):
+        from types import SimpleNamespace
+        import copy
+        self.requests.append(copy.deepcopy({k: v for k, v in params.items() if k != "messages"}) | {"messages": list(params["messages"])})
+        turn = self.turns.pop(0)
+        usage = SimpleNamespace(input_tokens=1000, output_tokens=200, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+        if isinstance(turn, str):
+            return SimpleNamespace(stop_reason="end_turn", usage=usage, content=[SimpleNamespace(type="text", text=turn)])
+        blocks = [SimpleNamespace(type="tool_use", id=f"tu{i}{len(self.requests)}", name=n, input=inp)
+                  for i, (n, inp) in enumerate(turn)]
+        return SimpleNamespace(stop_reason="tool_use", usage=usage, content=blocks)
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    from agent import core
+
+    def install(*turns):
+        fake = FakeClaude(turns)
+        monkeypatch.setattr(core, "_create", fake)
+        return fake
+    return install

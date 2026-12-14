@@ -8,7 +8,6 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-import anthropic
 import httpx
 
 from . import brain, config, db, youtube
@@ -16,23 +15,18 @@ from . import brain, config, db, youtube
 log = logging.getLogger("agent.video")
 HEYGEN = "https://api.heygen.com"
 
-SCRIPT_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "title": {"type": "string", "description": "YouTube Shorts title, max 90 characters, ends with #Shorts"},
-        "script": {"type": "string", "description": "What the presenter says, 70-110 words, about 40 seconds"},
-        "description": {"type": "string", "description": "YouTube description, 2-4 lines, includes the product link"},
-        "tags": {"type": "array", "items": {"type": "string"}, "description": "8-12 search tags"},
-    },
-    "required": ["title", "script", "description", "tags"],
-    "additionalProperties": False,
-}
-
 SCRIPT_PROMPT = """You write short vertical videos (YouTube Shorts) for Arambhika, which sells lithium battery \
 pack parts in India. A presenter avatar speaks the script to camera. Make one product the hero: what it is, \
 who uses it, one or two concrete specs from the data, and a clear call to action (WhatsApp us or visit \
 arambhika.com). Use only facts given below. No prices unless given; no claims about stock or delivery. \
 Spoken style, short sentences, no emojis or hashtags inside the script. Language: {language}."""
+
+AGENT_VIDEO_STEPS = """
+
+How you work: check recent_videos (avoid repeating a product or angle; learn from views and likes), \
+common_questions (what customers ask: answer one in the video when it fits), then get_product for the hero \
+product's full details and link. If you notice a fact worth saving for future replies (from product data or \
+chats, never a guess), use suggest_knowledge. Finish by calling video_script."""
 
 
 def init() -> None:
@@ -86,33 +80,32 @@ def pick_product() -> dict | None:
 
 
 async def make_script(product_id: str | None = None) -> int:
+    """The agent picks a product (or uses the one given), looks things up, and writes a Shorts script."""
+    from . import core, tools
     if product_id:
         with db.connect() as c:
             row = c.execute("SELECT * FROM products WHERE id=?", (product_id,)).fetchone()
         product = dict(row) if row else None
+        ask = f"Write today's Short about product id {product_id}."
     else:
         product = pick_product()
+        ask = (f"Write today's Short. Suggested product: id {product['id']} ({product['name']}). You may pick a "
+               "better one if recent videos already covered it or customers keep asking about something else."
+               if product else "")
     if not product:
         raise RuntimeError("No products yet. Connect Zoho first.")
     s = db.all_settings()
-    link = f"{s['store_product_url']}{product['url']}" if product.get("url") else "https://www.arambhika.com"
-    facts = (f"Product: {product['name']}\nCategory: {product['category']}\nLink: {link}\n"
-             + (f"List price: Rs {product['min_rate']:g}\n" if product.get("min_rate") else "")
-             + f"Details: {product.get('description') or '(none)'}\n\n# Business knowledge\n{brain.knowledge_text()}")
-    client = anthropic.AsyncAnthropic(api_key=config.get("ANTHROPIC_API_KEY") or None)
-    params: dict[str, Any] = dict(
-        model=s["reply_model"], max_tokens=4000,
-        system=SCRIPT_PROMPT.format(language=s["video_language"]),
-        messages=[{"role": "user", "content": facts}],
-        output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCRIPT_SCHEMA}},
-    )
-    try:
-        resp = await client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **params)
-    except anthropic.BadRequestError:
-        resp = await client.messages.create(**params)
-    if resp.stop_reason == "refusal":
-        raise RuntimeError("Claude declined to write this script")
-    data = json.loads(next(b.text for b in resp.content if b.type == "text"))
+    system = [
+        {"type": "text", "text": SCRIPT_PROMPT.format(language=s["video_language"]) + AGENT_VIDEO_STEPS},
+        {"type": "text", "text": "# Business knowledge\n" + brain.knowledge_text(), "cache_control": {"type": "ephemeral"}},
+    ]
+    res = await core.run("video_script", system, [{"role": "user", "content": ask}], tools.VIDEO_TOOLS,
+                         effort="medium", max_turns=10)
+    data = res.final
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM products WHERE id=?", (data.get("product_id") or product["id"],)).fetchone()
+    if row:
+        product = dict(row)
     today = datetime.now(config.TZ).date().isoformat()
     with db.connect() as c:
         cur = c.execute(

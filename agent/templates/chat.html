@@ -29,10 +29,25 @@
     {% else %}
       <div class="body">{{ m.body }}</div>
       <small>{{ m.author }} · {{ m.created_at|local }}{% if m.status not in ['received','sent'] %} · {{ m.status }}{% endif %}{% if m.error %}: {{ m.error }}{% endif %}</small>
+      {% if m.direction == 'out' and m.author == 'agent' and m.kind != 'file' %}
+      <details class="teach"><summary class="small">Teach</summary>
+        <form method="post" action="/messages/{{ m.id }}/teach">
+          <textarea name="answer" rows="3" placeholder="The right answer. The agent remembers it for next time." required></textarea>
+          <label class="row small"><input type="checkbox" name="send" value="1"> Also send this to the customer now</label>
+          <button class="small primary">Save</button>
+        </form>
+        {% set meta = m.meta|fromjson %}{% if meta.trace %}<p class="muted small">Agent looked up: {{ meta.trace|join(' · ') }}</p>{% endif %}
+      </details>
+      {% endif %}
     {% endif %}
   </div>
 {% endfor %}
 </div>
+{% if files %}<form method="post" action="/chats/{{ c.phone }}/send-file" class="card row">
+  <select name="file_id">{% for f in files %}<option value="{{ f.id }}">{{ f.product }}: {{ f.label }}</option>{% endfor %}</select>
+  <input name="caption" placeholder="Caption (optional)">
+  <button {{ 'disabled' if not can_send }}>Send file</button>
+</form>{% endif %}
 <form method="post" action="/chats/{{ c.phone }}/send" class="card">
   <textarea name="text" rows="3" placeholder="Type your own message" required></textarea>
   <button class="primary" {{ 'disabled' if not can_send }}>Send as Arambhika</button>

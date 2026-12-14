@@ -103,6 +103,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "video_background": "#0f766e",
     "youtube_privacy": "public",
     "password_hash": "",
+    "claude_monthly_budget_usd": 30,   # the agent stops calling Claude when this month's spend reaches it
+    "agent_max_steps": 8,             # most tool steps for one WhatsApp reply
+    "learn_daily": True,              # nightly review of chats that suggests new knowledge
+    "learn_time": "21:00",
+    "learn_last_day": "",
 }
 
 

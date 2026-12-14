@@ -1,13 +1,12 @@
 import asyncio
 import json
-from types import SimpleNamespace
 
 import httpx
 
 from agent import config, db, video, youtube
 
 
-def test_video_flow(monkeypatch):
+def test_video_flow(monkeypatch, claude):
     video.init()
     config.set_values({"HEYGEN_API_KEY": "hg"})
     db.set_setting("heygen_avatar_id", "av1")
@@ -16,18 +15,9 @@ def test_video_flow(monkeypatch):
         c.execute("INSERT INTO products(id,name,category,url,min_rate,status,description,updated_at) "
                   "VALUES('p1','Nickel Strip 0.15mm','Nickel','nickel-strip',120,'active','Pure nickel',?)", (db.iso(),))
 
-    script = {"title": "Pure nickel strip #Shorts", "script": "Hello", "description": "Link", "tags": ["nickel"]}
-
-    class FakeMessages:
-        async def create(self, **kw):
-            return SimpleNamespace(stop_reason="end_turn",
-                                   content=[SimpleNamespace(type="text", text=json.dumps(script))])
-
-    class FakeAnthropic:
-        def __init__(self, **kw):
-            self.messages = FakeMessages()
-            self.beta = SimpleNamespace(messages=FakeMessages())
-    monkeypatch.setattr(video.anthropic, "AsyncAnthropic", FakeAnthropic)
+    script = {"product_id": "p1", "title": "Pure nickel strip #Shorts", "script": "Hello", "description": "Link",
+              "tags": ["nickel"]}
+    fake = claude([("recent_videos", {}), ("get_product", {"product_id": "p1"})], [("video_script", script)])
 
     calls = []
 
@@ -56,6 +46,9 @@ def test_video_flow(monkeypatch):
 
     vid = asyncio.run(video.make_script())
     assert video.get(vid)["status"] == "script_ready"
+    assert video.get(vid)["product_id"] == "p1"
+    # the agent saw the product details from its tool call
+    assert "Nickel Strip 0.15mm" in json.dumps(fake.requests[1]["messages"][-1]["content"])
     asyncio.run(video.render(vid))
     assert video.get(vid)["status"] == "rendering"
     asyncio.run(video.poll_rendering())

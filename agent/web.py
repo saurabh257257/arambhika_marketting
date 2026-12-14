@@ -16,7 +16,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTe
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import auth, brain, config, db, guard, library, replies, video, whatsapp, youtube, zoho
+from . import auth, brain, config, core, db, guard, jobs, tools, library, replies, video, whatsapp, youtube, zoho
 
 log = logging.getLogger("agent")
 HERE = Path(__file__).parent
@@ -68,6 +68,7 @@ async def _video_loop() -> None:
     while True:
         try:
             await video.daily_tick()
+            await jobs.tick()
             if n % 360 == 0 and config.is_set("YOUTUBE_REFRESH_TOKEN"):
                 await video.refresh_stats()
         except Exception as e:
@@ -83,6 +84,8 @@ async def lifespan(app: FastAPI):
     config.ensure_generated()
     db.init()
     video.init()
+    core.init()
+    tools.init()
     tasks = [asyncio.create_task(_product_loop()), asyncio.create_task(_video_loop())]
     db.log("system", f"Agent started (version {VERSION})")
     yield
@@ -113,6 +116,11 @@ def render(request: Request, name: str, **ctx) -> HTMLResponse:
     with db.connect() as c:
         unseen = c.execute("SELECT COUNT(*) FROM notifications WHERE seen=0").fetchone()[0]
         pending = c.execute("SELECT COUNT(*) FROM messages WHERE status='pending'").fetchone()[0]
+        try:
+            open_questions = c.execute("SELECT COUNT(*) FROM questions WHERE status='open'").fetchone()[0]
+        except Exception:
+            open_questions = 0
+    ctx.setdefault("open_questions", open_questions)
     ctx.update(request=request, settings=db.all_settings(), unseen=unseen, pending=pending, version=VERSION,
                flash=request.query_params.get("msg", ""))
     return templates.TemplateResponse(request, name, ctx)
@@ -294,8 +302,11 @@ async def chat(request: Request, phone: str):
         return back("/chats", "Chat not found")
     db.update_contact(phone, unread=0)
     allowed, reason = guard.can_send(phone, manual=True)
+    with db.connect() as c:
+        files = c.execute("SELECT f.id, f.label, COALESCE(p.name, f.product_id) AS product FROM product_files f "
+                          "LEFT JOIN products p ON p.id=f.product_id ORDER BY product, f.id LIMIT 300").fetchall()
     return render(request, "chat.html", c=contact, msgs=db.history(phone, 200), can_send=allowed, reason=reason,
-                  window=db.within_service_window(phone))
+                  window=db.within_service_window(phone), files=files)
 
 
 @app.post("/chats/{phone}/send")
@@ -633,9 +644,7 @@ async def youtube_stats():
 @app.post("/youtube/draft")
 async def youtube_draft(request: Request, v: str = Form(...), cid: str = Form(...), text: str = Form(...)):
     try:
-        r = await brain.draft_reply(None, f"A viewer commented on our YouTube Short: {text}\n"
-                                          "Write a short friendly public reply (1-2 lines).")
-        draft = r["reply"]
+        draft = await jobs.comment_reply(text)
     except Exception as e:
         return back(f"/youtube?v={v}", f"Could not draft: {e}")
     from urllib.parse import quote
@@ -672,7 +681,8 @@ async def settings_page(request: Request):
 async def settings_save(audience: str = Form(...), allowlist: str = Form(""),
                         max_replies_per_number_per_day: int = Form(...), max_sends_per_day: int = Form(...),
                         hot_lead_score: int = Form(...), reply_model: str = Form(...), reply_effort: str = Form(...),
-                        store_product_url: str = Form(...)):
+                        store_product_url: str = Form(...), claude_monthly_budget_usd: float = Form(30),
+                        learn_daily: str = Form("1"), learn_time: str = Form("21:00")):
     numbers = [guard.normalize_phone(x) for x in allowlist.replace(",", "\n").splitlines() if x.strip()]
     values = {
         "audience": audience if audience in ("allowlist", "everyone") else "allowlist",
@@ -683,6 +693,9 @@ async def settings_save(audience: str = Form(...), allowlist: str = Form(""),
         "reply_model": reply_model.strip(),
         "reply_effort": reply_effort if reply_effort in ("low", "medium", "high") else "low",
         "store_product_url": store_product_url.strip(),
+        "claude_monthly_budget_usd": max(0.0, claude_monthly_budget_usd),
+        "learn_daily": learn_daily == "1",
+        "learn_time": learn_time if len(learn_time) == 5 else "21:00",
     }
     for k, v in values.items():
         db.set_setting(k, v)
@@ -750,6 +763,98 @@ async def keys_test(what: str):
     except Exception as e:
         return back("/keys", f"Test failed: {e}")
     return back("/keys")
+
+
+# ----- learning: teach, questions, suggestions -----
+
+def _question_before(mid: int, phone: str) -> str:
+    """The customer's messages that this agent reply answered."""
+    with db.connect() as c:
+        rows = c.execute("SELECT direction, body FROM messages WHERE phone=? AND id<? ORDER BY id DESC LIMIT 20",
+                         (phone, mid)).fetchall()
+    found: list[str] = []
+    for r in rows:
+        if r["direction"] == "in":
+            found.append(r["body"])
+        elif found:
+            break
+    return " / ".join(reversed(found[:3]))[:300] or "Customer question"
+
+
+@app.post("/messages/{mid}/teach")
+async def teach(mid: int, answer: str = Form(...), send: str = Form("0"), title: str = Form("")):
+    m = db.get_message(mid)
+    if not m:
+        return back("/chats", "Message not found")
+    question = title.strip() or _question_before(mid, m["phone"])
+    tools.learn(question, answer, f"taught in chat {m['phone'][-4:]}")
+    msg = "Learned. The agent will use this from the next reply."
+    if send == "1":
+        ok, info = await replies.send_manual(m["phone"], answer.strip())
+        msg += " Sent to the customer too." if ok else f" Not sent: {info}"
+    return back(f"/chats/{m['phone']}#m{mid}", msg)
+
+
+@app.post("/chats/{phone}/send-file")
+async def chat_send_file(phone: str, file_id: int = Form(...), caption: str = Form("")):
+    ok, info = await replies.send_file(phone, file_id, caption.strip(), manual=True)
+    return back(f"/chats/{phone}", "File sent" if ok else f"Not sent: {info}")
+
+
+@app.get("/questions", response_class=HTMLResponse)
+async def questions_page(request: Request):
+    with db.connect() as c:
+        open_q = c.execute("SELECT q.*, c.name FROM questions q LEFT JOIN contacts c ON c.phone=q.phone "
+                           "WHERE q.status='open' ORDER BY q.id DESC").fetchall()
+        done_q = c.execute("SELECT * FROM questions WHERE status!='open' ORDER BY id DESC LIMIT 20").fetchall()
+        sugg = c.execute("SELECT * FROM kb WHERE active=0 AND source LIKE 'suggested%' ORDER BY id DESC").fetchall()
+        taught = c.execute("SELECT * FROM kb WHERE active=1 AND source!='' ORDER BY updated_at DESC LIMIT 15").fetchall()
+    return render(request, "questions.html", open_q=open_q, done_q=done_q, sugg=sugg, taught=taught,
+                  spend=core.month_spend(), by_task=core.spend_by_task())
+
+
+@app.post("/questions/{qid}/answer")
+async def question_answer(qid: int, answer: str = Form(...), send: str = Form("0"), save: str = Form("1")):
+    with db.connect() as c:
+        q = c.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone()
+    if not q:
+        return back("/questions", "Question not found")
+    answer = answer.strip()
+    notes = []
+    if save == "1":
+        tools.learn(q["question"], answer, "answered question")
+        notes.append("saved to knowledge")
+    if send == "1" and q["phone"]:
+        ok, info = await replies.send_manual(q["phone"], answer)
+        notes.append("sent to customer" if ok else f"not sent: {info}")
+    with db.connect() as c:
+        c.execute("UPDATE questions SET status='answered', answer=?, answered_at=? WHERE id=?", (answer, db.iso(), qid))
+    return back("/questions", "Answered: " + ", ".join(notes) if notes else "Answered")
+
+
+@app.post("/questions/{qid}/dismiss")
+async def question_dismiss(qid: int):
+    with db.connect() as c:
+        c.execute("UPDATE questions SET status='dismissed', answered_at=? WHERE id=?", (db.iso(), qid))
+    return back("/questions", "Dismissed")
+
+
+@app.post("/kb/{kid}/approve")
+async def kb_approve(kid: int, title: str = Form(...), body: str = Form(...)):
+    with db.connect() as c:
+        c.execute("UPDATE kb SET title=?, body=?, active=1, source='approved suggestion', updated_at=? WHERE id=?",
+                  (title.strip(), body.strip(), db.iso(), kid))
+    db.log("kb", f"Approved suggestion: {title[:80]}")
+    return back("/questions#suggestions", "Approved. The agent uses it from now on.")
+
+
+@app.post("/learn/run")
+async def learn_run():
+    try:
+        info = await jobs.nightly_review()
+    except Exception as e:
+        info = f"failed: {e}"
+    return back("/questions#suggestions", f"Learning review: {info}")
 
 
 @app.get("/favicon.ico")
