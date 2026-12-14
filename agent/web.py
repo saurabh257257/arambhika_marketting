@@ -324,7 +324,7 @@ async def overview(request: Request):
         leads = c.execute("SELECT * FROM contacts WHERE lead_score>=? ORDER BY last_message_at DESC LIMIT 5",
                           (db.get_setting("hot_lead_score"),)).fetchall()
     missing = [label for name, label, _ in config.KEYS
-               if not name.startswith(("HEYGEN", "YOUTUBE")) and not config.is_set(name)]
+               if not name.startswith(("HEYGEN", "YOUTUBE", "META_WABA")) and not config.is_set(name)]
     return render(request, "overview.html", notes=notes, stats=stats, leads=leads, missing=missing)
 
 
