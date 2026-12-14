@@ -112,6 +112,45 @@ def pick_product() -> dict | None:
     return random.choice(fresh[: max(10, len(fresh) // 4)])
 
 
+async def fit_30_seconds(data: dict, system: list | None = None, ask: str = "") -> dict:
+    """Saurabh's rule: no video longer than 30 seconds. Ask Claude for a shorter version, then cut if still long."""
+    from . import core, tools
+    if system is None:
+        system = [{"type": "text", "text": SCRIPT_PROMPT.format(language=db.get_setting("video_language"))},
+                  {"type": "text", "text": "# Business knowledge\n" + brain.knowledge_text()}]
+    for _ in range(2):
+        n = word_count(data.get("script", ""))
+        if n <= MAX_WORDS:
+            break
+        res = await core.run("video_script", system, [{"role": "user", "content": (
+            f"{ask}\n\nThis draft has {n} words, which runs over 30 seconds. Rewrite it to at most {MAX_WORDS - 5} "
+            f"words, same product, facts and call to action. Draft:\n{json.dumps(data, ensure_ascii=False)}")}],
+            [tools.T_SCRIPT], effort="low", max_turns=2)
+        data = {**data, **{k: v for k, v in res.final.items() if v}}
+    if word_count(data.get("script", "")) > MAX_WORDS:
+        data["script"] = shorten(data["script"])
+    return data
+
+
+async def shorten_waiting(vid: int) -> str:
+    """Shorten a saved script that is over 30 seconds. It waits for approval again. Returns a note."""
+    v = get(vid)
+    before = word_count(v["script"])
+    data = {"product_id": v["product_id"] or "", "title": v["title"], "script": v["script"],
+            "description": v["description"], "tags": json.loads(v["tags"] or "[]")}
+    try:
+        data = await fit_30_seconds(data, ask=f"Shorten this Short about {v['product_name']}.")
+    except Exception as e:
+        log.warning("Claude shorten failed: %s", e)
+        data["script"] = shorten(v["script"])
+    note = (f"Shortened from {before} to {word_count(data['script'])} words (about {est_seconds(data['script'])} "
+            "seconds) to keep it under 30 seconds. Read it and approve again.")
+    update(vid, script=data["script"], title=data.get("title") or v["title"], status="script_ready", error=note)
+    db.log("video", f"'{v['title']}': {note}")
+    db.notify("approval", f"Script shortened to under 30 seconds, check and approve: {v['title']}", f"/youtube#v{vid}")
+    return note
+
+
 async def make_script(product_id: str | None = None) -> int:
     """The agent picks a product (or uses the one given), looks things up, and writes a Shorts script."""
     from . import core, tools
@@ -134,19 +173,7 @@ async def make_script(product_id: str | None = None) -> int:
     ]
     res = await core.run("video_script", system, [{"role": "user", "content": ask}], tools.VIDEO_TOOLS,
                          effort="medium", max_turns=10)
-    data = res.final
-    for _ in range(2):
-        n = word_count(data.get("script", ""))
-        if n <= MAX_WORDS:
-            break
-        # Saurabh's rule: no video longer than 30 seconds. Ask for a shorter version.
-        res = await core.run("video_script", system, [{"role": "user", "content": (
-            f"{ask}\n\nThis draft has {n} words, which runs over 30 seconds. Rewrite it to at most {MAX_WORDS - 5} "
-            f"words, same product and call to action. Draft:\n{json.dumps(data, ensure_ascii=False)}")}],
-            [tools.T_SCRIPT], effort="low", max_turns=2)
-        data = res.final
-    if word_count(data.get("script", "")) > MAX_WORDS:
-        data["script"] = shorten(data["script"])
+    data = await fit_30_seconds(res.final, system, ask)
     with db.connect() as c:
         row = c.execute("SELECT * FROM products WHERE id=?", (data.get("product_id") or product["id"],)).fetchone()
     if row:
@@ -246,9 +273,7 @@ RESOLUTIONS = ["1080p", "720p"]
 async def render(vid: int) -> None:
     v = get(vid)
     if word_count(v["script"]) > MAX_WORDS:
-        err = (f"Script is {word_count(v['script'])} words (about {est_seconds(v['script'])} seconds). "
-               f"The limit is {MAX_WORDS} words (30 seconds). Shorten it and approve again.")
-        update(vid, status="script_ready", error=err)
+        await shorten_waiting(vid)
         return
     try:
         await ensure_presenter()
