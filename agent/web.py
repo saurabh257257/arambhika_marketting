@@ -174,6 +174,11 @@ async def lifespan(app: FastAPI):
     hidden = db.collapse_duplicate_alerts()
     if hidden:
         db.log("system", f"Hid {hidden} repeated copies of the same alert")
+    if not db.get_setting("engine_auto_done"):
+        # Public HeyGen presenters may not offer Avatar III; use the cheapest engine each presenter allows.
+        if db.get_setting("heygen_engine") in ("avatar_iii", "default"):
+            db.set_setting("heygen_engine", "auto")
+        db.set_setting("engine_auto_done", True)
     if not db.get_setting("video_daily_on_done"):
         # Saurabh's plan is one Short a day, approve-first. One time only; Presenter & settings can turn it off.
         db.set_setting("video_daily", True)
@@ -731,7 +736,7 @@ async def video_setup(request: Request, refresh: str = ""):
         err = ""
     except Exception as e:
         avatars, voices, err = [], [], str(e)
-    return render(request, "video_setup.html", avatars=avatars, voices=voices, err=err)
+    return render(request, "video_setup.html", avatars=avatars, voices=voices, err=err, engine_names=video.ENGINE_NAMES)
 
 
 @app.post("/videos/setup")

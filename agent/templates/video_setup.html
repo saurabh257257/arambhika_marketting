@@ -18,10 +18,10 @@
   <label>Language <input name="video_language" value="{{ settings.video_language }}"></label>
   <label>YouTube visibility <select name="youtube_privacy">{% for p in ['public','unlisted','private'] %}<option {{ 'selected' if settings.youtube_privacy == p }}>{{ p }}</option>{% endfor %}</select></label>
   <label>HeyGen engine <select name="heygen_engine">
-    <option value="avatar_iii" {{ 'selected' if settings.heygen_engine == 'avatar_iii' }}>Avatar III: cheapest (about $0.30 to $0.60 per Short)</option>
-    <option value="avatar_iv" {{ 'selected' if settings.heygen_engine == 'avatar_iv' }}>Avatar IV: more natural, costs more (about $1 to $3 per Short)</option>
-    <option value="auto" {{ 'selected' if settings.heygen_engine in ('auto', 'default') }}>Cheapest this presenter allows (may cost more for some presenters)</option></select>
-    <small class="muted">With Avatar III or IV chosen, a presenter that can't use it is stopped before any money is spent.</small></label>
+    <option value="auto" {{ 'selected' if settings.heygen_engine in ('auto', 'default') }}>Cheapest this presenter allows (recommended)</option>
+    <option value="avatar_iii" {{ 'selected' if settings.heygen_engine == 'avatar_iii' }}>Only Avatar III (about $0.50 per Short; many presenters can't use it)</option>
+    <option value="avatar_iv" {{ 'selected' if settings.heygen_engine == 'avatar_iv' }}>Only Avatar IV (about $2.40 per Short)</option></select>
+    <small class="muted">With "Only" chosen, a presenter that can't use that engine is stopped before any money is spent.</small></label>
   <label>Background colour <input type="color" name="video_background" value="{{ settings.video_background }}"></label>
   <button class="primary">Save</button>
 </div>
@@ -29,7 +29,7 @@
 {% if avatars %}
 <div class="card">
   <div class="row between"><h2>1. Pick the presenter</h2><a class="small" href="/videos/setup?refresh=1">Reload list from HeyGen</a></div>
-  <p class="muted small">Up to 10 presenters that look Indian and use the cheapest engine (about $0.30 per 30 second Short). Tap a photo to choose, <b>Watch</b> for HeyGen's free sample. HeyGen has no country field, so ones marked <span class="tag">check photo</span> are a guess.</p>
+  <p class="muted small">Up to 10 presenters that look Indian, cheapest first. Each shows its HeyGen cost for a 30 second Short (HeyGen's own API prices). Tap a photo to choose, <b>Watch</b> for HeyGen's free sample. HeyGen has no country field, so ones marked <span class="tag">check photo</span> are a guess.</p>
   <div class="pick-grid" id="av-list">
   {% for a in avatars %}
     <div class="pick-card" data-gender="{{ a.gender }}" data-suggested="{{ 1 if a.suggested else 0 }}" data-name="{{ a.name|lower }}">
@@ -38,7 +38,7 @@
         <span class="thumb">{% if a.image %}<img src="{{ a.image }}" alt="" loading="lazy">{% endif %}</span>
         <span class="small"><b>{{ a.name }}</b><br>
           {% if a.current %}<span class="tag">Now using</span> {% endif %}
-          {% if a.cheap %}<span class="tag ok">Cheapest</span> {% else %}<span class="tag warn" title="{{ a.engine_note }}">Costs more: {{ a.engine_note or 'newer engine' }}</span> {% endif %}
+          <span class="tag {{ 'ok' if a.cheap else 'warn' }}" title="{{ a.engine_note }}">{{ a.cost }} per Short{% if a.best_engine %} · {{ engine_names.get(a.best_engine, a.best_engine) }}{% endif %}</span>
           {% if a.guess %}<span class="tag">check photo</span>{% endif %}</span>
       </label>
       <div class="row">
@@ -48,7 +48,7 @@
     </div>
   {% endfor %}
   </div>
-  {% if not avatars %}<p class="muted small">HeyGen lists no cheap presenters right now. <a href="/videos/setup?refresh=1">Reload</a>.</p>{% endif %}
+  {% if not avatars %}<p class="muted small">HeyGen lists no presenters right now. <a href="/videos/setup?refresh=1">Reload</a>.</p>{% endif %}
 </div>
 
 <div class="card">
