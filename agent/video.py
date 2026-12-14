@@ -246,7 +246,7 @@ async def ensure_presenter() -> str:
     avatars, voices = await heygen_choices()
     note = []
     if not s["heygen_avatar_id"]:
-        pool = [a for a in avatars if a["gender"] == "male" and not a["premium"]] or avatars
+        pool = [a for a in avatars if a["gender"] == "male" and a["cheap"]] or avatars
         if not pool:
             raise RuntimeError("HeyGen returned no presenters")
         a = pool[0]
@@ -286,6 +286,10 @@ async def render(vid: int) -> None:
         err = await _start_render(vid, v, s, res)
         if not err:
             return
+        if err.startswith("STOP "):
+            update(vid, status="script_ready", error=err[5:])
+            db.notify("alert", "The chosen HeyGen presenter needs a costlier engine. Pick another presenter.", "/videos/setup")
+            return
         if not any(k in err.lower() for k in ("resolution", "1080", "plan", "upgrade")):
             break
     update(vid, status="failed", error=f"HeyGen: {err}")
@@ -293,13 +297,37 @@ async def render(vid: int) -> None:
     db.notify("alert", f"HeyGen could not start the video: {err}", f"/youtube#v{vid}")
 
 
-def _engine(look_id: str, wanted: str) -> dict | None:
-    """The cheaper Avatar III engine when the chosen look supports it; else HeyGen's default."""
+# HeyGen engines, cheapest first. Rough API cost for a 30 second Short (Dec 2026, HeyGen does not publish one table).
+ENGINE_ORDER = ["avatar_iii", "avatar_iv", "heygen-avatar-6-turbo", "heygen-avatar-6", "avatar_v"]
+ENGINE_NAMES = {"avatar_iii": "Avatar III", "avatar_iv": "Avatar IV", "heygen-avatar-6-turbo": "Avatar 6 Turbo",
+                "heygen-avatar-6": "Avatar 6", "avatar_v": "Avatar V"}
+ENGINE_COST = {"avatar_iii": "about $0.30", "avatar_iv": "about $1 to $2", "heygen-avatar-6-turbo": "about $1.50",
+               "heygen-avatar-6": "about $3", "avatar_v": "about $3.50"}
+
+
+async def look_engines(look_id: str) -> list[str]:
+    """Engines HeyGen allows for this presenter look ([] if HeyGen does not say)."""
     look = next((a for a in (_choices_cache.get("data") or ([], []))[0] if a["id"] == look_id), None)
-    engines = (look or {}).get("engines") or []
-    if wanted and wanted != "default" and (wanted in engines or not look):
-        return {"type": wanted}
-    return None
+    if look is not None:
+        return look.get("engines") or []
+    async with httpx.AsyncClient(timeout=20) as client:
+        r = await client.get(f"{HEYGEN}/v3/avatars/looks/{look_id}", headers=_heygen_headers())
+    if r.status_code >= 400:
+        return []
+    return [str(e) for e in ((r.json().get("data") or {}).get("supported_api_engines") or [])]
+
+
+def pick_engine(engines: list[str], wanted: str) -> tuple[str | None, str]:
+    """Choose the engine for a look. Returns (engine or None for HeyGen's choice, problem text or '')."""
+    if wanted == "auto":
+        return next((e for e in ENGINE_ORDER if e in engines), None), ""
+    if not engines or wanted in engines:
+        return wanted, ""
+    can = ", ".join(f"{ENGINE_NAMES.get(e, e)} ({ENGINE_COST.get(e, 'cost unknown')})"
+                    for e in ENGINE_ORDER if e in engines) or "an engine HeyGen did not name"
+    return None, (f"This presenter can't use {ENGINE_NAMES.get(wanted, wanted)}; it only works with {can} per Short. "
+                  "Choose a presenter marked 'Cheapest' on Presenter & settings, or set the engine to "
+                  "'Cheapest this presenter allows' there, then approve again.")
 
 
 async def _start_render(vid: int, v, s: dict, resolution: str) -> str:
@@ -317,15 +345,14 @@ async def _start_render(vid: int, v, s: dict, resolution: str) -> str:
         "caption": {"style": "default"},
         "callback_id": f"arambhika-{vid}",
     }
-    eng = _engine(s["heygen_avatar_id"], s.get("heygen_engine") or "avatar_iii")
-    if eng:
-        body["engine"] = eng
+    engine, problem = pick_engine(await look_engines(s["heygen_avatar_id"]), s.get("heygen_engine") or "avatar_iii")
+    if problem:
+        return "STOP " + problem
+    if engine:
+        body["engine"] = {"type": engine}
     headers = {**_heygen_headers(), "Idempotency-Key": idempotency_key(vid, resolution, v["updated_at"])}
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.post(f"{HEYGEN}/v3/videos", json=body, headers=headers)
-        if r.status_code == 400 and eng and "engine" in _err_text(r).lower():
-            body.pop("engine")  # this look can't use the cheaper engine: let HeyGen pick
-            r = await client.post(f"{HEYGEN}/v3/videos", json=body, headers={**headers, "Idempotency-Key": headers["Idempotency-Key"] + "-d"})
     try:
         data = r.json().get("data") or {}
     except ValueError:
@@ -333,7 +360,7 @@ async def _start_render(vid: int, v, s: dict, resolution: str) -> str:
     if r.status_code >= 400 or not data.get("video_id"):
         return _err_text(r)
     update(vid, status="rendering", heygen_id=data["video_id"], error="")
-    db.log("video", f"HeyGen started '{v['title']}' ({resolution}, {(body.get('engine') or {}).get('type', 'HeyGen default engine')})")
+    db.log("video", f"HeyGen started '{v['title']}' ({resolution}, {ENGINE_NAMES.get((body.get('engine') or {}).get('type', ''), 'HeyGen default engine')})")
     return ""
 
 
@@ -530,6 +557,8 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
         av = {"id": x["id"], "name": x.get("name") or x["id"], "gender": _gender(x.get("gender")),
               "image": x.get("preview_image_url") or "", "video": x.get("preview_video_url") or "",
               "premium": bool(engines) and "avatar_iii" not in engines and "avatar_iv" not in engines,
+              "cheap": not engines or "avatar_iii" in engines,
+              "engine_note": ", ".join(ENGINE_NAMES.get(e, e) for e in ENGINE_ORDER if e in engines),
               "tags": [str(t) for t in (x.get("tags") or [])] + ([x["avatar_type"]] if x.get("avatar_type") else []),
               "voice_id": x.get("default_voice_id") or "", "engines": engines,
               "portrait": x.get("preferred_orientation") == "portrait"}
@@ -540,11 +569,11 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
         # An Indian-sounding male matching voice is a strong hint the avatar is Indian too.
         if av["voice_name"] and _has(av["voice_name"], INDIAN_HINTS):
             av["fit"] += 3
-        av["suggested"] = av["gender"] == "male" and av["fit"] >= 5
+        av["suggested"] = av["gender"] == "male" and av["fit"] >= 5 and av["cheap"]
     for vo in voices:
         vo["fit"] = _voice_fit(vo) + (3 if "en-in" in vo["language"].lower() or "hi" in vo["language"].lower().split() else 0)
         vo["suggested"] = vo["gender"] == "male" and vo["fit"] >= 5
-    avatars.sort(key=lambda x: (-x["fit"], x["premium"], x["name"].lower()))
+    avatars.sort(key=lambda x: (not x["cheap"], -x["fit"], x["premium"], x["name"].lower()))
     voices.sort(key=lambda x: (-x["fit"], x["language"].lower(), x["name"].lower()))
     _choices_cache.update(data=(avatars, voices), at=db.now())
     return avatars, voices

@@ -738,7 +738,7 @@ async def video_setup_save(heygen_avatar_id: str = Form(""), heygen_voice_id: st
                            video_mode: str = Form("approval"), video_language: str = Form(...),
                            video_background: str = Form("#0f766e"), youtube_privacy: str = Form("public"),
                            heygen_engine: str = Form("avatar_iii")):
-    values = {"heygen_engine": heygen_engine if heygen_engine in ("avatar_iii", "avatar_iv", "default") else "avatar_iii",
+    values = {"heygen_engine": heygen_engine if heygen_engine in ("avatar_iii", "avatar_iv", "auto") else "avatar_iii",
               "heygen_avatar_id": heygen_avatar_id.strip(), "heygen_voice_id": heygen_voice_id.strip(),
               "video_daily": video_daily == "1", "video_time": video_time if len(video_time) == 5 else "10:00",
               "video_mode": "auto" if video_mode == "auto" else "approval", "video_language": video_language.strip(),

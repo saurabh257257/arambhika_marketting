@@ -20,8 +20,8 @@
   <label>HeyGen engine <select name="heygen_engine">
     <option value="avatar_iii" {{ 'selected' if settings.heygen_engine == 'avatar_iii' }}>Avatar III: cheapest (about $0.30 to $0.60 per Short)</option>
     <option value="avatar_iv" {{ 'selected' if settings.heygen_engine == 'avatar_iv' }}>Avatar IV: more natural, costs more (about $1 to $3 per Short)</option>
-    <option value="default" {{ 'selected' if settings.heygen_engine == 'default' }}>HeyGen's default</option></select>
-    <small class="muted">If a presenter can't use Avatar III, HeyGen's default is used for it.</small></label>
+    <option value="auto" {{ 'selected' if settings.heygen_engine in ('auto', 'default') }}>Cheapest this presenter allows (may cost more for some presenters)</option></select>
+    <small class="muted">With Avatar III or IV chosen, a presenter that can't use it is stopped before any money is spent.</small></label>
   <label>Background colour <input type="color" name="video_background" value="{{ settings.video_background }}"></label>
   <button class="primary">Save</button>
 </div>
@@ -30,7 +30,7 @@
 <div class="card">
   <div class="row between"><h2>1. Pick the presenter</h2><a class="small" href="/videos/setup?refresh=1">Reload list from HeyGen</a></div>
   <p class="muted small">Tap a photo to choose it. Tap <b>Watch</b> to see the free HeyGen sample. Shown first: men whose name or voice suggests India, in business clothes where HeyGen says so.
-    HeyGen has no "country" field, so check the photo. <span class="tag warn">Premium</span> ones only work with the newest engine, which costs more.</p>
+    HeyGen has no "country" field, so check the photo. <span class="tag ok">Cheapest</span> ones work with Avatar III (about $0.30 per 30 second Short); <span class="tag warn">Costs more</span> ones need a newer engine ($1.50 to $3.50 per Short).</p>
   <div class="row picker-filter" data-for="av">
     <label class="chip"><input type="radio" name="_avshow" value="suggested" {{ 'checked' if n_av }}> Suggested ({{ n_av }})</label>
     <label class="chip"><input type="radio" name="_avshow" value="male" {{ 'checked' if not n_av }}> All men</label>
@@ -45,7 +45,7 @@
         <span class="thumb">{% if a.image %}<img src="{{ a.image }}" alt="" loading="lazy">{% endif %}</span>
         <span class="small"><b>{{ a.name }}</b><br>
           {% if a.suggested %}<span class="tag ok">Suggested</span> {% endif %}
-          {% if a.premium %}<span class="tag warn">Premium</span> {% endif %}
+          {% if a.cheap %}<span class="tag ok">Cheapest</span> {% else %}<span class="tag warn" title="{{ a.engine_note }}">Costs more: {{ a.engine_note or 'newer engine' }}</span> {% endif %}
           {% for t in a.tags[:2] %}<span class="tag">{{ t }}</span> {% endfor %}</span>
       </label>
       <div class="row">
