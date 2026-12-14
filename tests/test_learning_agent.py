@@ -290,3 +290,35 @@ def test_webhook_check_flags_number_outside_token_accounts(monkeypatch):
     monkeypatch.setattr(whatsapp.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     r = asyncio.run(whatsapp.check_and_fix("https://agent.example/webhook/whatsapp", fix=True))
     assert not r["ok"] and any("not in any account" in line for line in r["lines"])
+
+
+def test_webhook_check_finds_accounts_when_token_lists_none(monkeypatch):
+    # Full-access system-user tokens give no target_ids; the check must still find the account and subscribe.
+    import httpx
+    from agent import config as cfg
+    cfg.set_values({"META_APP_SECRET": "testsecret"})
+    posted = []
+
+    def handler(req: httpx.Request):
+        p = req.url.path
+        if p.endswith("/debug_token"):
+            return httpx.Response(200, json={"data": {"app_id": "APP", "user_id": "SU", "is_valid": True,
+                                                      "granular_scopes": [{"scope": "whatsapp_business_messaging"}]}})
+        if p.endswith("/SU/assigned_whatsapp_business_accounts"):
+            return httpx.Response(200, json={"data": [{"id": "W9", "name": "Arambhika Agent"}]})
+        if p.endswith("/APP/subscriptions"):
+            return httpx.Response(200, json={"data": [{"object": "whatsapp_business_account",
+                                                       "callback_url": "https://agent.example/webhook/whatsapp",
+                                                       "fields": [{"name": "messages"}]}]})
+        if p.endswith("/W9/phone_numbers"):
+            return httpx.Response(200, json={"data": [{"id": "111", "display_phone_number": "+91 5821"}]})
+        if p.endswith("/W9/subscribed_apps") and req.method == "GET":
+            return httpx.Response(200, json={"data": []})
+        if p.endswith("/W9/subscribed_apps") and req.method == "POST":
+            posted.append(p)
+            return httpx.Response(200, json={"success": True})
+        raise AssertionError(p)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(whatsapp.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    r = asyncio.run(whatsapp.check_and_fix("https://agent.example/webhook/whatsapp", fix=True))
+    assert posted == ["/v26.0/W9/subscribed_apps"] and r["ok"] and r["fixed"]
