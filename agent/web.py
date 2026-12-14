@@ -62,6 +62,47 @@ async def _product_loop() -> None:
         await asyncio.sleep(6 * 3600)
 
 
+async def check_webhook(fix: bool = True) -> str:
+    """Make sure WhatsApp sends incoming messages to this server; take them back if something else grabbed them."""
+    url = db.get_setting("public_webhook_url")
+    if not url or not config.is_set("WA_ACCESS_TOKEN"):
+        return "unknown (open the dashboard once so the server knows its address)"
+    app = await whatsapp.app_callback(url, fix)
+    if app.get("checked") and not app.get("ok"):
+        text = (f"Meta app webhook was {app.get('url') or 'empty'}. "
+                + ("Pointed it to this server." if app.get("fixed") else f"Could not change it: {app.get('error', '')}"))
+        db.log("error", text)
+        db.notify("alert", text, "/activity")
+    status = await whatsapp.webhook_status(url)
+    hijacked = [a for w in status for a in w["hijacked"]]
+    if not hijacked and app.get("checked") and not app.get("ok") and not app.get("fixed"):
+        db.set_setting("webhook_check", {"ok": False, "at": db.iso(), "text": text})
+        return "app webhook points elsewhere"
+    if not hijacked:
+        db.set_setting("webhook_check", {"ok": True, "at": db.iso(), "text": "WhatsApp messages come to this server"})
+        return "ok"
+    where = ", ".join(sorted({a["override"] for a in hijacked}))
+    if not fix:
+        return f"going to {where}"
+    changed = await whatsapp.claim_webhook(url)
+    text = f"WhatsApp messages were going to {where}. Pointed them back to this server."
+    db.log("error", text + " (" + "; ".join(changed) + ")")
+    db.notify("alert", text, "/activity")
+    db.set_setting("webhook_check", {"ok": True, "at": db.iso(), "text": text})
+    return "fixed"
+
+
+async def _webhook_loop() -> None:
+    await asyncio.sleep(45)
+    while True:
+        try:
+            await check_webhook()
+        except Exception as e:
+            db.set_setting("webhook_check", {"ok": False, "at": db.iso(), "text": f"Could not check: {e}"})
+            db.log("error", f"WhatsApp webhook check failed: {e}")
+        await asyncio.sleep(600)
+
+
 async def _video_loop() -> None:
     await asyncio.sleep(20)
     n = 0
@@ -91,7 +132,8 @@ async def lifespan(app: FastAPI):
         db.set_setting("audience", "everyone")
         db.set_setting("audience_everyone_done", True)
         db.log("system", "Replies switched to everyone who messages us (as asked). Change it in Settings.")
-    tasks = [asyncio.create_task(_product_loop()), asyncio.create_task(_video_loop())]
+    tasks = [asyncio.create_task(_product_loop()), asyncio.create_task(_video_loop()),
+             asyncio.create_task(_webhook_loop())]
     db.log("system", f"Agent started (version {VERSION})")
     yield
     for t in tasks:
@@ -117,7 +159,14 @@ async def require_login(request: Request, call_next):
     return response
 
 
+def public_webhook_url(request: Request) -> str:
+    base = str(request.base_url).rstrip("/").replace("http://", "https://")
+    return f"{base}/webhook/whatsapp"
+
+
 def render(request: Request, name: str, **ctx) -> HTMLResponse:
+    if "testserver" not in str(request.base_url) and db.get_setting("public_webhook_url") != public_webhook_url(request):
+        db.set_setting("public_webhook_url", public_webhook_url(request))
     with db.connect() as c:
         unseen = c.execute("SELECT COUNT(*) FROM notifications WHERE seen=0").fetchone()[0]
         pending = c.execute("SELECT COUNT(*) FROM messages WHERE status='pending'").fetchone()[0]
@@ -688,6 +737,7 @@ async def activity(request: Request, kind: str = ""):
             "last_sent": c.execute("SELECT MAX(created_at) FROM messages WHERE direction='out' AND status='sent'").fetchone()[0],
             "last_error": c.execute("SELECT ts, text FROM activity WHERE kind IN (?,?,?) ORDER BY id DESC LIMIT 1",
                                     problems).fetchone(),
+            "webhook": db.get_setting("webhook_check") or {},
         }
     return render(request, "activity.html", rows=rows, kind=kind, health=health)
 
@@ -877,6 +927,17 @@ async def learn_run():
     except Exception as e:
         info = f"failed: {e}"
     return back("/questions#suggestions", f"Learning review: {info}")
+
+
+@app.post("/whatsapp/check")
+async def whatsapp_check(request: Request):
+    db.set_setting("public_webhook_url", public_webhook_url(request))
+    try:
+        result = await check_webhook()
+    except Exception as e:
+        result = f"could not check: {e}"
+        db.set_setting("webhook_check", {"ok": False, "at": db.iso(), "text": result})
+    return back("/activity", f"WhatsApp check: {result}")
 
 
 @app.get("/favicon.ico")
