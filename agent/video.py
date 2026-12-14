@@ -15,11 +15,16 @@ from . import brain, config, db, youtube
 log = logging.getLogger("agent.video")
 HEYGEN = "https://api.heygen.com"
 
-SCRIPT_PROMPT = """You write short vertical videos (YouTube Shorts) for Arambhika, which sells lithium battery \
-pack parts in India. A presenter avatar speaks the script to camera. Make one product the hero: what it is, \
-who uses it, one or two concrete specs from the data, and a clear call to action (WhatsApp us or visit \
-arambhika.com). Use only facts given below. No prices unless given; no claims about stock or delivery. \
-Spoken style, short sentences, no emojis or hashtags inside the script. Language: {language}."""
+SCRIPT_PROMPT = """You write short vertical videos (YouTube Shorts) for Arambhika, a Noida company that makes and \
+supplies lithium-ion battery pack parts (nickel strip, cells, BMS, busbars, holders) for B2B buyers in India. A presenter \
+avatar, an Indian male salesman, speaks the script to camera. Sound like a confident, friendly Indian sales person \
+talking to a battery pack maker: crisp, practical, no hype. Structure: a hook in the first sentence (a problem or \
+question the buyer has), then the hero product: what it is, who uses it, one or two concrete specs from the data, \
+then one clear call to action (WhatsApp us or visit arambhika.com). Use only facts given below. No prices unless \
+given; no claims about stock or delivery. Spoken style, short sentences, numbers written the way they are said \
+(say "zero point one five millimetre", not "0.15mm"), no emojis, hashtags, brackets or stage directions in the \
+script. Language: {language}. Keep Hindi words in Latin letters so the voice can read them."""
+
 
 AGENT_VIDEO_STEPS = """
 
@@ -118,7 +123,7 @@ async def make_script(product_id: str | None = None) -> int:
     if s["video_mode"] == "auto":
         await render(vid)
     else:
-        db.notify("approval", f"Video script ready for approval: {data['title']}", f"/videos#v{vid}")
+        db.notify("approval", f"Video script ready for approval: {data['title']}", f"/youtube#v{vid}")
     return vid
 
 
@@ -129,16 +134,73 @@ def _heygen_headers() -> dict[str, str]:
     return {"x-api-key": key, "Content-Type": "application/json"}
 
 
+async def quota() -> dict:
+    """HeyGen credits left (HeyGen counts quota in 1/60 credit)."""
+    async with httpx.AsyncClient(timeout=20) as client:
+        r = await client.get(f"{HEYGEN}/v2/user/remaining_quota", headers=_heygen_headers())
+    if r.status_code >= 400:
+        raise RuntimeError(f"HeyGen said {r.status_code}: {r.text[:200]}")
+    d = r.json().get("data") or {}
+    return {"credits": round(float(d.get("remaining_quota") or 0) / 60, 1), "details": d.get("details") or {}}
+
+
+async def ensure_presenter() -> str:
+    """If no presenter or voice is saved, choose the best Indian male match and save it. Returns a note."""
+    s = db.all_settings()
+    if s["heygen_avatar_id"] and s["heygen_voice_id"]:
+        return ""
+    avatars, voices = await heygen_choices()
+    note = []
+    if not s["heygen_avatar_id"]:
+        pool = [a for a in avatars if a["gender"] == "male" and not a["premium"]] or avatars
+        if not pool:
+            raise RuntimeError("HeyGen returned no presenters")
+        a = pool[0]
+        db.set_setting("heygen_avatar_id", a["id"])
+        note.append(f"presenter {a['name']}")
+        if not s["heygen_voice_id"] and a["voice_id"] and _has(a["voice_name"], INDIAN_HINTS):
+            db.set_setting("heygen_voice_id", a["voice_id"])
+            note.append(f"voice {a['voice_name']}")
+    if not db.get_setting("heygen_voice_id"):
+        pool = [v for v in voices if v["gender"] == "male"] or voices
+        if not pool:
+            raise RuntimeError("HeyGen returned no voices")
+        db.set_setting("heygen_voice_id", pool[0]["id"])
+        note.append(f"voice {pool[0]['name']}")
+    text = "No presenter was chosen, so I picked " + " and ".join(note) + ". Change it on Presenter & settings."
+    db.log("video", text)
+    db.notify("info", text, "/videos/setup")
+    return text
+
+
+SIZES = [(1080, 1920), (720, 1280)]
+
+
 async def render(vid: int) -> None:
     v = get(vid)
-    s = db.all_settings()
-    if not s["heygen_avatar_id"] or not s["heygen_voice_id"]:
-        update(vid, status="failed", error="Choose a HeyGen avatar and voice on the Videos page")
+    try:
+        await ensure_presenter()
+    except Exception as e:
+        update(vid, status="failed", error=f"Choose a presenter and voice on Presenter & settings ({e})")
         return
+    s = db.all_settings()
+    for w, h in SIZES:
+        err = await _start_render(vid, v, s, w, h)
+        if not err:
+            return
+        if not any(k in err.lower() for k in ("resolution", "dimension", "1080", "plan")):
+            break
+    update(vid, status="failed", error=f"HeyGen: {err}")
+    db.log("error", f"HeyGen could not start '{v['title']}': {err}")
+    db.notify("alert", f"HeyGen could not start the video: {err}", f"/youtube#v{vid}")
+
+
+async def _start_render(vid: int, v, s: dict, width: int, height: int) -> str:
+    """Ask HeyGen for the video. Returns an error text, or '' when it started."""
     body = {
         "title": v["title"][:100],
         "caption": True,
-        "dimension": {"width": 1080, "height": 1920},
+        "dimension": {"width": width, "height": height},
         "callback_id": f"arambhika-{vid}",
         "video_inputs": [{
             "character": {"type": "avatar", "avatar_id": s["heygen_avatar_id"], "avatar_style": "normal"},
@@ -148,19 +210,21 @@ async def render(vid: int) -> None:
     }
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.post(f"{HEYGEN}/v2/video/generate", json=body, headers=_heygen_headers())
-    data = r.json()
-    if r.status_code >= 400 or data.get("error"):
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    if r.status_code >= 400 or data.get("error") or not (data.get("data") or {}).get("video_id"):
         err = data.get("error") or r.text[:300]
-        update(vid, status="failed", error=f"HeyGen: {err}")
-        db.notify("alert", f"HeyGen could not start the video: {err}", f"/videos#v{vid}")
-        return
+        return err.get("message") or json.dumps(err) if isinstance(err, dict) else str(err)
     update(vid, status="rendering", heygen_id=data["data"]["video_id"], error="")
-    db.log("video", f"HeyGen rendering started for '{v['title']}'")
+    db.log("video", f"HeyGen rendering started for '{v['title']}' ({width}x{height})")
+    return ""
 
 
 async def poll_rendering() -> None:
     with db.connect() as c:
-        rows = c.execute("SELECT * FROM videos WHERE status='rendering'").fetchall()
+        rows = c.execute("SELECT * FROM videos WHERE status='rendering' AND heygen_id!=''").fetchall()
     for v in rows:
         try:
             async with httpx.AsyncClient(timeout=30) as client:
@@ -178,11 +242,11 @@ async def poll_rendering() -> None:
             if db.get_setting("video_mode") == "auto":
                 await publish(v["id"])
             else:
-                db.notify("approval", f"Video ready to watch and approve: {v['title']}", f"/videos#v{v['id']}")
+                db.notify("approval", f"Video ready to watch and approve: {v['title']}", f"/youtube#v{v['id']}")
         elif status == "failed":
             err = d.get("error")
             update(v["id"], status="failed", error=f"HeyGen: {json.dumps(err) if isinstance(err, dict) else err}")
-            db.notify("alert", f"HeyGen video failed: {v['title']}", f"/videos#v{v['id']}")
+            db.notify("alert", f"HeyGen video failed: {v['title']}", f"/youtube#v{v['id']}")
 
 
 async def refresh_video_url(vid: int) -> str:
@@ -215,7 +279,7 @@ async def publish(vid: int) -> None:
                                      db.get_setting("youtube_privacy"))
     except Exception as e:
         update(vid, status="failed", error=f"Upload: {e}")
-        db.notify("alert", f"YouTube upload failed: {e}", f"/videos#v{vid}")
+        db.notify("alert", f"YouTube upload failed: {e}", f"/youtube#v{vid}")
         return
     finally:
         path.unlink(missing_ok=True)
@@ -339,7 +403,7 @@ async def daily_tick() -> None:
                     await make_script()
                 except Exception as e:
                     db.log("error", f"Daily video script failed: {e}")
-                    db.notify("alert", f"Today's video script failed: {e}", "/videos")
+                    db.notify("alert", f"Today's video script failed: {e}", "/youtube")
                     # Record a failed row so we do not retry every minute.
                     with db.connect() as c:
                         c.execute("INSERT INTO videos(day,status,error,created_at,updated_at) VALUES(?,?,?,?,?)",

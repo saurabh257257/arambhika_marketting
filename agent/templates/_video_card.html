@@ -1,0 +1,34 @@
+<div class="card" id="v{{ v.id }}">
+  <div class="row between"><b>{{ v.title or v.product_name or 'New video' }}</b>
+    <span class="tag {{ 'ok' if v.status == 'published' else ('warn' if v.status in ['script_ready','ready'] else '') }}">{{ status_words.get(v.status, v.status) }}</span></div>
+  <p class="muted small">{{ v.day }}{% if v.product_name %} · {{ v.product_name }}{% endif %}{% if v.error %} · <span class="error">{{ v.error[:300] }}</span>{% endif %}</p>
+  {% if v.status in ['script_ready'] or (v.status == 'failed' and v.script and not v.video_url) %}
+  <form method="post" action="/videos/{{ v.id }}/script">
+    <label>Title <input name="title" value="{{ v.title }}" maxlength="100"></label>
+    <label>What the presenter says <span class="muted">({{ v.script.split()|length }} words, about {{ (v.script.split()|length * 0.42)|round|int }} seconds)</span>
+      <textarea name="script" rows="6">{{ v.script }}</textarea></label>
+    <label>YouTube description <textarea name="description" rows="3">{{ v.description }}</textarea></label>
+    <label>Tags (comma separated) <input name="tags" value="{{ (v.tags|fromjson)|join(', ') }}"></label>
+    <div class="row">
+      <button class="primary" name="action" value="render">Approve script &amp; make video</button>
+      <button name="action" value="save">Save</button><button class="small" name="action" value="reject">Reject</button></div>
+    <p class="muted small">Making the video uses HeyGen credits (about 1 credit per minute of video, so under 1 for this script).</p>
+  </form>
+  {% elif v.status == 'ready' or (v.status == 'failed' and v.video_url) %}
+  <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">
+    {% if v.video_url %}<video src="{{ v.video_url }}" controls playsinline preload="metadata" style="max-width:240px;width:100%;border-radius:10px;background:#000"></video>{% endif %}
+    <form method="post" action="/videos/{{ v.id }}/details" style="flex:1;min-width:260px">
+      <label>Title <input name="title" value="{{ v.title }}" maxlength="100"></label>
+      <label>Description <textarea name="description" rows="4">{{ v.description }}</textarea></label>
+      <label>Tags <input name="tags" value="{{ (v.tags|fromjson)|join(', ') }}"></label>
+      <button class="small">Save changes</button>
+      <details><summary class="small">Script</summary><p class="small">{{ v.script }}</p></details>
+    </form>
+  </div>
+  <div class="row"><form method="post" action="/videos/{{ v.id }}/publish"><button class="primary">Approve &amp; post on YouTube ({{ settings.youtube_privacy }})</button></form>
+    <form method="post" action="/videos/{{ v.id }}/reject"><button class="small">Reject</button></form></div>
+  {% elif v.status == 'rendering' %}<p class="muted">⏳ HeyGen is making this video. Usually 3 to 10 minutes; refresh to check.</p>
+  {% elif v.status == 'uploading' %}<p class="muted">⏳ Uploading to YouTube.</p>
+  {% elif v.status == 'published' %}<p><a href="https://youtube.com/shorts/{{ v.youtube_id }}" target="_blank" rel="noopener">Watch on YouTube</a></p>
+  {% endif %}
+</div>

@@ -1,0 +1,19 @@
+{% extends "base.html" %}{% block title %}Comments · Arambhika{% endblock %}{% block body %}
+<div class="row between"><h1>Comments <span>{% if current %}{{ titles.get(current, current) }} · <a href="/youtube/comments">all videos</a>{% else %}newest on all channel videos{% endif %}</span></h1>
+  <a class="small" href="/youtube/comments?v={{ current }}&refresh=1">Refresh</a></div>
+<p class="muted small">Nothing is posted until you press <b>Post reply</b>. The agent never comments or subscribes on other channels.</p>
+{% if err %}<p class="error">{{ err }}</p>{% endif %}
+{% if comments and not can_reply %}<p class="error small">The YouTube sign-in can't post replies yet. Reconnect it on the <a href="/youtube">YouTube</a> page.</p>{% endif %}
+{% for c in comments %}<div class="card" id="c{{ c.id }}">
+  <div class="row between"><span><b>{{ c.author }}</b> <span class="muted small">{{ c.published[:10] }}{% if not current %} · on <a href="https://youtube.com/shorts/{{ c.video_id }}" target="_blank" rel="noopener">{{ titles.get(c.video_id, 'a video') }}</a>{% endif %}</span></span>
+    {% if c.our_reply %}<span class="tag ok">Replied</span>{% endif %}</div>
+  <p>{{ c.text }}</p>
+  {% if c.our_reply %}<p class="muted small">Our reply: {{ c.our_reply }}</p>
+  {% else %}
+  <form method="post" action="/youtube/reply"><input type="hidden" name="v" value="{{ current }}"><input type="hidden" name="cid" value="{{ c.id }}">
+    <textarea name="text" rows="2" placeholder="Type a reply, or press Draft">{{ drafts.get(c.id, '') }}</textarea>
+    <div class="row"><button class="primary small">Post reply</button>
+      <button class="small" formaction="/youtube/draft" formnovalidate name="comment" value="{{ c.text }}">{{ 'Draft again' if drafts.get(c.id) else 'Draft a reply' }}</button></div></form>
+  {% endif %}</div>
+{% else %}{% if not err %}<p class="muted">No comments yet.</p>{% endif %}{% endfor %}
+{% endblock %}
