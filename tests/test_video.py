@@ -23,13 +23,16 @@ def test_video_flow(monkeypatch, claude):
 
     def handler(request: httpx.Request):
         calls.append(request.url.path)
-        if request.url.path == "/v2/video/generate":
+        if request.url.path == "/v3/videos":
             body = json.loads(request.content)
-            assert body["dimension"] == {"width": 1080, "height": 1920}
-            assert body["video_inputs"][0]["voice"]["input_text"] == "Hello"
-            return httpx.Response(200, json={"error": None, "data": {"video_id": "hv1"}})
-        if request.url.path == "/v1/video_status.get":
-            return httpx.Response(200, json={"data": {"status": "completed", "video_url": "https://cdn.example/v.mp4"}})
+            assert body["type"] == "avatar" and body["aspect_ratio"] == "9:16" and body["resolution"] == "1080p"
+            assert body["script"] == "Hello" and body["avatar_id"] == "av1" and body["voice_id"] == "vo1"
+            assert body["engine"] == {"type": "avatar_iii"} and body["caption"] == {"style": "default"}
+            return httpx.Response(200, json={"data": {"video_id": "hv1", "status": "waiting"}})
+        if request.url.path == "/v3/videos/hv1":
+            return httpx.Response(200, json={"data": {"id": "hv1", "status": "completed", "duration": 38.2,
+                                                      "video_url": "https://cdn.example/raw.mp4",
+                                                      "captioned_video_url": "https://cdn.example/v.mp4"}})
         if request.url.host == "cdn.example":
             return httpx.Response(200, content=b"mp4data")
         raise AssertionError(request.url)
@@ -59,31 +62,48 @@ def test_video_flow(monkeypatch, claude):
     assert uploaded == {"title": "Pure nickel strip #Shorts", "size": 7, "privacy": "public"}
 
 
-FAKE_AVATARS = [
-    {"avatar_id": "a_anna", "avatar_name": "Anna in Office", "gender": "female", "preview_image_url": "https://img/a.jpg",
-     "preview_video_url": "https://vid/a.mp4", "premium": False, "tags": [], "default_voice_id": "v_jenny"},
-    {"avatar_id": "a_rahul", "avatar_name": "Rahul Business Suit", "gender": "male", "preview_image_url": "https://img/r.jpg",
-     "preview_video_url": "https://vid/r.mp4", "premium": False, "tags": ["AVATAR_IV"], "default_voice_id": "v_prabhat"},
-    {"avatar_id": "a_tom", "avatar_name": "Tom Casual", "gender": "male", "preview_image_url": "https://img/t.jpg",
-     "preview_video_url": "", "premium": True, "tags": [], "default_voice_id": ""},
-    {"avatar_id": "a_leo", "avatar_name": "Leo", "gender": "male", "preview_image_url": "https://img/l.jpg",
-     "preview_video_url": "", "premium": False, "tags": [], "default_voice_id": "v_kunal"},
+FAKE_AVATARS = [  # v3 /avatars/looks items
+    {"id": "a_anna", "name": "Anna in Office", "gender": "female", "preview_image_url": "https://img/a.jpg",
+     "preview_video_url": "https://vid/a.mp4", "avatar_type": "studio_avatar", "tags": [], "default_voice_id": "v_jenny",
+     "supported_api_engines": ["avatar_iii", "avatar_iv"]},
+    {"id": "a_rahul", "name": "Rahul Business Suit", "gender": "male", "preview_image_url": "https://img/r.jpg",
+     "preview_video_url": "https://vid/r.mp4", "avatar_type": "studio_avatar", "tags": [], "default_voice_id": "v_prabhat",
+     "supported_api_engines": ["avatar_iii", "avatar_iv"], "preferred_orientation": "portrait"},
+    {"id": "a_tom", "name": "Tom Casual", "gender": "male", "preview_image_url": "https://img/t.jpg",
+     "preview_video_url": "", "avatar_type": "studio_avatar", "tags": [], "default_voice_id": "",
+     "supported_api_engines": ["avatar_v"]},
+    {"id": "a_leo", "name": "Leo", "gender": "male", "preview_image_url": "https://img/l.jpg",
+     "preview_video_url": "", "avatar_type": "studio_avatar", "tags": [], "default_voice_id": "v_kunal",
+     "supported_api_engines": ["avatar_iv"]},
 ]
-FAKE_VOICES = [
-    {"voice_id": "v_jenny", "name": "Jenny", "language": "English", "gender": "Female", "preview_audio": "https://a/j.mp3"},
-    {"voice_id": "v_prabhat", "name": "Prabhat - Professional", "language": "English", "gender": "Male", "preview_audio": "https://a/p.mp3"},
-    {"voice_id": "v_kunal", "name": "Kunal", "language": "English", "gender": "male", "preview_audio": "https://a/k.mp3"},
-    {"voice_id": "v_guy", "name": "Guy", "language": "English", "gender": "male", "preview_audio": ""},
-    {"voice_id": "v_madhur", "name": "Madhur", "language": "Hindi", "gender": "male", "preview_audio": "https://a/m.mp3"},
+FAKE_VOICES = [  # v3 /models/audio/voices items
+    {"voice_id": "v_jenny", "name": "Jenny", "language": "en", "gender": "female", "status": "ACTIVE", "preview_audio_url": "https://a/j.wav"},
+    {"voice_id": "v_prabhat", "name": "Prabhat - Professional", "language": "en", "locale": "en-IN", "gender": "male", "status": "ACTIVE", "preview_audio_url": "https://a/p.mp3"},
+    {"voice_id": "v_kunal", "name": "Kunal", "language": "en", "gender": "male", "status": "ACTIVE", "preview_audio_url": "https://a/k.mp3"},
+    {"voice_id": "v_guy", "name": "Guy", "language": "en", "gender": "male", "status": "ACTIVE"},
+    {"voice_id": "v_madhur", "name": "Madhur", "language": "hi", "gender": "male", "status": "ACTIVE", "preview_audio_url": "https://a/m.mp3"},
 ]
+
+
+def heygen_lists(request: httpx.Request):
+    """Fake v3 list endpoints, two pages of looks to test paging."""
+    if request.url.path == "/v3/avatars/looks":
+        if request.url.params.get("token") == "p2":
+            return httpx.Response(200, json={"data": FAKE_AVATARS[2:], "has_more": False, "next_token": None})
+        return httpx.Response(200, json={"data": FAKE_AVATARS[:2], "has_more": True, "next_token": "p2"})
+    if request.url.path == "/v3/models/audio/voices":
+        p = request.url.params
+        if p.get("type") == "private":
+            return httpx.Response(200, json={"data": [], "has_more": False, "next_token": None})
+        return httpx.Response(200, json={"data": FAKE_VOICES, "has_more": False, "next_token": None})
+    return None
 
 
 def fake_heygen(monkeypatch):
     def handler(request: httpx.Request):
-        if request.url.path == "/v2/avatars":
-            return httpx.Response(200, json={"error": None, "data": {"avatars": FAKE_AVATARS, "talking_photos": []}})
-        if request.url.path == "/v2/voices":
-            return httpx.Response(200, json={"error": None, "data": {"voices": FAKE_VOICES}})
+        r = heygen_lists(request)
+        if r is not None:
+            return r
         raise AssertionError(request.url)
     real = httpx.AsyncClient
     monkeypatch.setattr(video.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler)))
@@ -97,6 +117,8 @@ def test_heygen_choices_put_indian_men_first(monkeypatch):
     assert [a["id"] for a in avatars if a["suggested"]] == ["a_rahul", "a_leo"]
     assert avatars[0]["id"] == "a_rahul" and avatars[0]["voice_name"] == "Prabhat - Professional"
     assert {v["id"] for v in voices if v["suggested"]} == {"v_prabhat", "v_kunal", "v_madhur"}
+    assert voices[0]["id"] == "v_prabhat"  # Indian English first
+    assert [a["id"] for a in avatars if a["premium"]] == ["a_tom"]
     assert voices[-1]["id"] == "v_jenny"
     assert not video._has("Ravindra", ("ravi",))  # whole names only
 
@@ -129,24 +151,22 @@ def test_default_presenter_and_720_fallback(monkeypatch):
     sizes = []
 
     def handler(request: httpx.Request):
-        if request.url.path == "/v2/avatars":
-            return httpx.Response(200, json={"data": {"avatars": FAKE_AVATARS}})
-        if request.url.path == "/v2/voices":
-            return httpx.Response(200, json={"data": {"voices": FAKE_VOICES}})
-        if request.url.path == "/v2/video/generate":
+        r = heygen_lists(request)
+        if r is not None:
+            return r
+        if request.url.path == "/v3/videos":
             body = json.loads(request.content)
-            sizes.append(body["dimension"]["width"])
-            assert body["video_inputs"][0]["character"]["avatar_id"] == "a_rahul"
-            assert body["video_inputs"][0]["voice"]["voice_id"] == "v_prabhat"
-            if body["dimension"]["width"] == 1080:
+            sizes.append(body["resolution"])
+            assert body["avatar_id"] == "a_rahul" and body["voice_id"] == "v_prabhat"
+            if body["resolution"] == "1080p":
                 return httpx.Response(400, json={"error": {"code": "x", "message": "Resolution not allowed on your plan"}})
-            return httpx.Response(200, json={"error": None, "data": {"video_id": "hv9"}})
+            return httpx.Response(200, json={"data": {"video_id": "hv9", "status": "waiting"}})
         raise AssertionError(request.url)
     real = httpx.AsyncClient
     monkeypatch.setattr(video.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler)))
     video._choices_cache.clear()
     asyncio.run(video.render(1))
-    assert sizes == [1080, 720]
+    assert sizes == ["1080p", "720p"]
     assert video.get(1)["status"] == "rendering" and video.get(1)["heygen_id"] == "hv9"
     assert db.get_setting("heygen_avatar_id") == "a_rahul"
 
@@ -170,7 +190,7 @@ def test_youtube_pages(monkeypatch):
                             "views": "345", "videos": "3"}}
 
     async def quota():
-        return {"credits": 42.5, "details": {}}
+        return {"credits": 42.5, "label": "42.5 credits left"}
 
     async def comments(channel_id, limit=30, force=False):
         return [{"id": "c1", "video_id": "yt1", "author": "Ravi", "text": "Rate for 18650 holder?", "published": "2026-12-14",
@@ -207,3 +227,26 @@ def test_youtube_pages(monkeypatch):
         assert posted == {"c1": "Thanks!"}
         assert client.get("/videos", follow_redirects=False).headers["location"] == "/youtube"
         assert db.get_setting("video_daily") is True
+
+
+def test_heygen_quota_v3(monkeypatch):
+    config.set_values({"HEYGEN_API_KEY": "hg"})
+
+    def handler(request: httpx.Request):
+        assert request.url.path == "/v3/users/me"
+        return httpx.Response(200, json={"data": {"billing_type": "wallet",
+                                                  "wallet": {"currency": "usd", "remaining_balance": 125.5}}})
+    real = httpx.AsyncClient
+    monkeypatch.setattr(video.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler)))
+    q = asyncio.run(video.quota())
+    assert q == {"credits": 125.5, "label": "$125.50 left"}
+
+
+def test_same_alert_not_repeated():
+    from agent import db as d
+    for _ in range(5):
+        d.notify("alert", "Fixed WhatsApp delivery", "/activity")
+    with d.connect() as c:
+        assert c.execute("SELECT COUNT(*) FROM notifications WHERE seen=0").fetchone()[0] == 1
+        c.execute("INSERT INTO notifications(ts,level,text) VALUES('x','alert','Fixed WhatsApp delivery')")
+    assert d.collapse_duplicate_alerts() == 1

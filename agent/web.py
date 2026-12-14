@@ -135,6 +135,16 @@ async def _video_loop() -> None:
         await asyncio.sleep(60)
 
 
+async def _warm_heygen() -> None:
+    """Load the HeyGen presenter and voice lists once at start, so the picker page opens fast."""
+    await asyncio.sleep(30)
+    if config.is_set("HEYGEN_API_KEY"):
+        try:
+            await video.heygen_choices()
+        except Exception as e:
+            db.log("error", f"HeyGen presenter list: {e}")
+
+
 VIDEO_LANGUAGE = ("Simple Indian English with a few everyday Hindi words (light Hinglish), "
                   "easy for an Indian English voice to read aloud")
 
@@ -152,6 +162,9 @@ async def lifespan(app: FastAPI):
         db.set_setting("audience", "everyone")
         db.set_setting("audience_everyone_done", True)
         db.log("system", "Replies switched to everyone who messages us (as asked). Change it in Settings.")
+    hidden = db.collapse_duplicate_alerts()
+    if hidden:
+        db.log("system", f"Hid {hidden} repeated copies of the same alert")
     if not db.get_setting("video_daily_on_done"):
         # Saurabh's plan is one Short a day, approve-first. One time only; Presenter & settings can turn it off.
         db.set_setting("video_daily", True)
@@ -160,7 +173,7 @@ async def lifespan(app: FastAPI):
         db.set_setting("video_daily_on_done", True)
         db.log("video", "Daily video scripts switched on (approve-first). Change it on YouTube > Presenter & settings.")
     tasks = [asyncio.create_task(_product_loop()), asyncio.create_task(_video_loop()),
-             asyncio.create_task(_webhook_loop())]
+             asyncio.create_task(_webhook_loop()), asyncio.create_task(_warm_heygen())]
     db.log("system", f"Agent started (version {VERSION})")
     yield
     for t in tasks:
@@ -714,8 +727,10 @@ async def video_setup(request: Request, refresh: str = ""):
 async def video_setup_save(heygen_avatar_id: str = Form(""), heygen_voice_id: str = Form(""),
                            video_daily: str = Form("0"), video_time: str = Form("10:00"),
                            video_mode: str = Form("approval"), video_language: str = Form(...),
-                           video_background: str = Form("#0f766e"), youtube_privacy: str = Form("public")):
-    values = {"heygen_avatar_id": heygen_avatar_id.strip(), "heygen_voice_id": heygen_voice_id.strip(),
+                           video_background: str = Form("#0f766e"), youtube_privacy: str = Form("public"),
+                           heygen_engine: str = Form("avatar_iii")):
+    values = {"heygen_engine": heygen_engine if heygen_engine in ("avatar_iii", "avatar_iv", "default") else "avatar_iii",
+              "heygen_avatar_id": heygen_avatar_id.strip(), "heygen_voice_id": heygen_voice_id.strip(),
               "video_daily": video_daily == "1", "video_time": video_time if len(video_time) == 5 else "10:00",
               "video_mode": "auto" if video_mode == "auto" else "approval", "video_language": video_language.strip(),
               "video_background": video_background, "youtube_privacy": youtube_privacy

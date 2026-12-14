@@ -100,6 +100,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "video_language": "Simple Indian English with a few everyday Hindi words (light Hinglish), easy for an Indian English voice to read aloud",
     "heygen_avatar_id": "",
     "heygen_voice_id": "",
+    "heygen_engine": "avatar_iii",    # cheapest HeyGen engine; avatar_iv looks more natural but costs more
     "video_background": "#0f766e",
     "youtube_privacy": "public",
     "password_hash": "",
@@ -194,8 +195,23 @@ def log(kind: str, text: str) -> None:
 
 
 def notify(level: str, text: str, link: str = "") -> None:
+    """Add an alert. The same unread alert is not added twice: the old one just moves to the top."""
+    text = text[:500]
     with connect() as c:
-        c.execute("INSERT INTO notifications(ts,level,text,link) VALUES(?,?,?,?)", (iso(), level, text[:500], link))
+        old = c.execute("SELECT id FROM notifications WHERE seen=0 AND level=? AND text=? ORDER BY id DESC LIMIT 1",
+                        (level, text)).fetchone()
+        if old:
+            c.execute("UPDATE notifications SET ts=?, link=? WHERE id=?", (iso(), link, old["id"]))
+        else:
+            c.execute("INSERT INTO notifications(ts,level,text,link) VALUES(?,?,?,?)", (iso(), level, text, link))
+
+
+def collapse_duplicate_alerts() -> int:
+    """Mark older unread copies of the same alert as seen. Returns how many were hidden."""
+    with connect() as c:
+        cur = c.execute("UPDATE notifications SET seen=1 WHERE seen=0 AND id NOT IN "
+                        "(SELECT MAX(id) FROM notifications WHERE seen=0 GROUP BY level, text)")
+        return cur.rowcount
 
 
 # ---------- contacts & messages ----------
