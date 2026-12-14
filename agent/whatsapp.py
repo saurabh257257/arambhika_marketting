@@ -215,7 +215,23 @@ async def check_and_fix(our_url: str, fix: bool = True) -> dict:
     for sc in info.get("granular_scopes", []):
         if sc.get("scope") in ("whatsapp_business_management", "whatsapp_business_messaging"):
             wabas += [str(x) for x in sc.get("target_ids") or [] if str(x) not in wabas]
+    if not wabas:
+        # A system-user token with full access lists no target ids, so ask Meta which accounts it was given.
+        who = str(info.get("user_id") or "me")
+        try:
+            got = (await _graph("GET", f"{who}/assigned_whatsapp_business_accounts",
+                                params={"fields": "id,name", "limit": 50})).get("data", [])
+            wabas = [str(a.get("id")) for a in got if a.get("id")]
+            if got:
+                lines.append("WhatsApp accounts given to this token: "
+                             + ", ".join(f"{a.get('name', '?')} ({a.get('id')})" for a in got) + ".")
+        except Exception as e:
+            lines.append(f"Could not list the WhatsApp accounts given to this token ({e}).")
     lines.append(f"Token belongs to app {app_id or '?'}; it can manage {len(wabas)} WhatsApp account(s).")
+    if not wabas:
+        problems += 1
+        lines.append("No WhatsApp account found for this token, so the server cannot check or fix which app gets "
+                     "messages. In Meta Business settings give the system user the 'Arambhika Agent' account.")
 
     # 1) app-level webhook URL and fields
     secret = config.get("META_APP_SECRET")
