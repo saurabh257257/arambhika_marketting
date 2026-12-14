@@ -345,3 +345,21 @@ def test_avatar6_only_presenter_is_stopped_before_spending(monkeypatch):
     db.set_setting("heygen_engine", "auto")
     asyncio.run(video.render(1))
     assert sent == [{"type": "heygen-avatar-6-turbo"}] and video.get(1)["status"] == "rendering"
+
+
+def test_picker_shows_only_cheap_indian_presenters_and_hinglish_voices(monkeypatch):
+    from fastapi.testclient import TestClient
+    from agent import auth, web
+    config.set_values({"HEYGEN_API_KEY": "hg"})
+    fake_heygen(monkeypatch)
+    db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+    avatars, voices = asyncio.run(video.heygen_choices())
+    many = avatars + [dict(avatars[1], id=f"r{i}", name=f"Rahul {i}") for i in range(15)]
+    a, v = video.shortlist(many, voices)
+    assert len(a) == 10 and all(x["cheap"] for x in a)
+    assert {x["id"] for x in v} == {"v_prabhat", "v_kunal", "v_madhur"}
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        page = client.get("/videos/setup").text
+        assert "Rahul Business Suit" in page and "Tom Casual" not in page and "Anna in Office" not in page
+        assert "Madhur" in page and "Jenny" not in page and "Guy" not in page

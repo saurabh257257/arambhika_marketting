@@ -726,6 +726,8 @@ async def video_reject(vid: int):
 async def video_setup(request: Request, refresh: str = ""):
     try:
         avatars, voices = await video.heygen_choices(force=bool(refresh))
+        avatars, voices = video.shortlist(avatars, voices, db.get_setting("heygen_avatar_id") or "",
+                                          db.get_setting("heygen_voice_id") or "")
         err = ""
     except Exception as e:
         avatars, voices, err = [], [], str(e)
