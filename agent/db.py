@@ -97,7 +97,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "video_daily": False,          # make a script every day at video_time
     "video_time": "10:00",
     "video_mode": "approval",      # approval | auto
-    "video_language": "Hinglish (Hindi in Latin letters mixed with English)",
+    "video_language": "Simple Indian English with a few everyday Hindi words (light Hinglish), easy for an Indian English voice to read aloud",
     "heygen_avatar_id": "",
     "heygen_voice_id": "",
     "video_background": "#0f766e",

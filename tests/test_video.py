@@ -116,3 +116,94 @@ def test_video_setup_page_saves_choice(monkeypatch):
         assert r.status_code == 200
         assert db.get_setting("heygen_avatar_id") == "a_rahul" and db.get_setting("heygen_voice_id") == "v_prabhat"
         assert "Rahul Business Suit" in client.get("/videos/setup").text.split("Now using:")[1][:200]
+
+
+def test_default_presenter_and_720_fallback(monkeypatch):
+    video.init()
+    config.set_values({"HEYGEN_API_KEY": "hg"})
+    db.set_setting("heygen_avatar_id", "")
+    db.set_setting("heygen_voice_id", "")
+    with db.connect() as c:
+        c.execute("INSERT INTO videos(day,title,script,status,created_at,updated_at) VALUES('d','T','Hi','script_ready',?,?)",
+                  (db.iso(), db.iso()))
+    sizes = []
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/v2/avatars":
+            return httpx.Response(200, json={"data": {"avatars": FAKE_AVATARS}})
+        if request.url.path == "/v2/voices":
+            return httpx.Response(200, json={"data": {"voices": FAKE_VOICES}})
+        if request.url.path == "/v2/video/generate":
+            body = json.loads(request.content)
+            sizes.append(body["dimension"]["width"])
+            assert body["video_inputs"][0]["character"]["avatar_id"] == "a_rahul"
+            assert body["video_inputs"][0]["voice"]["voice_id"] == "v_prabhat"
+            if body["dimension"]["width"] == 1080:
+                return httpx.Response(400, json={"error": {"code": "x", "message": "Resolution not allowed on your plan"}})
+            return httpx.Response(200, json={"error": None, "data": {"video_id": "hv9"}})
+        raise AssertionError(request.url)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(video.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler)))
+    video._choices_cache.clear()
+    asyncio.run(video.render(1))
+    assert sizes == [1080, 720]
+    assert video.get(1)["status"] == "rendering" and video.get(1)["heygen_id"] == "hv9"
+    assert db.get_setting("heygen_avatar_id") == "a_rahul"
+
+
+def test_youtube_code_from_pasted_address():
+    assert youtube.code_from("http://localhost/?state=x&code=4/0AbC-d_e&scope=a%20b") == "4/0AbC-d_e"
+    assert youtube.code_from(" 4/0Xyz ") == "4/0Xyz"
+    assert "youtube.force-ssl" in youtube.auth_url() and "access_type=offline" in youtube.auth_url()
+
+
+def test_youtube_pages(monkeypatch):
+    from fastapi.testclient import TestClient
+    from agent import auth, jobs, web
+    video.init()
+    config.set_values({"HEYGEN_API_KEY": "hg", "YOUTUBE_REFRESH_TOKEN": "rt", "YOUTUBE_CLIENT_ID": "cid"})
+    db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+
+    async def status(force=False):
+        return {"ok": True, "problems": [], "can_reply": True,
+                "channel": {"id": "UC1", "title": "Arambhika", "handle": "@arambhika-noida", "subscribers": "12",
+                            "views": "345", "videos": "3"}}
+
+    async def quota():
+        return {"credits": 42.5, "details": {}}
+
+    async def comments(channel_id, limit=30, force=False):
+        return [{"id": "c1", "video_id": "yt1", "author": "Ravi", "text": "Rate for 18650 holder?", "published": "2026-12-14",
+                 "replies": 0, "our_reply": ""}]
+    posted = {}
+
+    async def reply(cid, text):
+        posted[cid] = text
+
+    async def draft(comment):
+        return "Thanks Ravi! Please WhatsApp us for rates."
+    monkeypatch.setattr(youtube, "status", status)
+    monkeypatch.setattr(youtube, "channel_comments", comments)
+    monkeypatch.setattr(youtube, "reply", reply)
+    monkeypatch.setattr(video, "quota", quota)
+    monkeypatch.setattr(jobs, "comment_reply", draft)
+    web._quota_cache.clear()
+    with db.connect() as c:
+        c.execute("INSERT INTO videos(day,title,script,description,tags,status,video_url,heygen_id,created_at,updated_at) "
+                  "VALUES('2026-12-14','Nickel strip #Shorts','Hello there','Desc','[\"nickel\"]','ready',"
+                  "'https://cdn/v.mp4','h1',?,?)", (db.iso(), db.iso()))
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        page = client.get("/youtube").text
+        assert "42.5" in page and "345" in page and "Approve &amp; post on YouTube" in page and "https://cdn/v.mp4" in page
+        assert "Connect YouTube" not in page
+        client.post("/videos/1/details", data={"title": "New title #Shorts", "description": "D2", "tags": "a, b"})
+        assert video.get(1)["title"] == "New title #Shorts" and json.loads(video.get(1)["tags"]) == ["a", "b"]
+        page = client.get("/youtube/comments").text
+        assert "Rate for 18650 holder?" in page
+        client.post("/youtube/draft", data={"cid": "c1", "comment": "Rate for 18650 holder?", "text": ""})
+        assert "Please WhatsApp us" in client.get("/youtube/comments").text
+        client.post("/youtube/reply", data={"cid": "c1", "text": "Thanks!"})
+        assert posted == {"c1": "Thanks!"}
+        assert client.get("/videos", follow_redirects=False).headers["location"] == "/youtube"
+        assert db.get_setting("video_daily") is True
