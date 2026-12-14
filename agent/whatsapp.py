@@ -215,6 +215,9 @@ async def check_and_fix(our_url: str, fix: bool = True) -> dict:
     for sc in info.get("granular_scopes", []):
         if sc.get("scope") in ("whatsapp_business_management", "whatsapp_business_messaging"):
             wabas += [str(x) for x in sc.get("target_ids") or [] if str(x) not in wabas]
+    extra = config.get("META_WABA_ID").strip()
+    if extra and extra not in wabas:
+        wabas.append(extra)
     if not wabas:
         # A system-user token with full access lists no target ids, so ask Meta which accounts it was given.
         who = str(info.get("user_id") or "me")
