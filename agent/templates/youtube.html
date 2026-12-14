@@ -13,7 +13,7 @@
   {% endif %}
   <div><b>{{ totals.views }}</b><span>views on agent videos</span></div>
   <div><b>{{ rows|length }}</b><span>posted by agent</span></div>
-  {% if hg %}<div><b>{{ hg.credits }}</b><span>HeyGen credits left</span></div>{% endif %}
+  {% if hg %}<div><b>{{ hg.label.split(" ")[0] }}</b><span>HeyGen {{ hg.label.split(" ",1)[1] if " " in hg.label else "" }}</span></div>{% endif %}
 </section>
 
 {% if not yt_set or problems or yt_err or hg_err or not heygen %}
@@ -36,7 +36,7 @@
   {% elif not yt_client %}<p class="small">Add the YouTube client ID and secret on the <a href="/keys">Keys</a> page first.</p>{% endif %}
 </section>
 {% elif yt and yt.channel %}
-<p class="muted small">Connected to <b>{{ yt.channel.title }}</b>: upload, views and comment replies all allowed.{% if hg %} HeyGen: {{ hg.credits }} credits left.{% endif %}</p>
+<p class="muted small">Connected to <b>{{ yt.channel.title }}</b>: upload, views and comment replies all allowed.{% if hg %} HeyGen: {{ hg.label }}.{% endif %}</p>
 {% endif %}
 
 <section class="card">

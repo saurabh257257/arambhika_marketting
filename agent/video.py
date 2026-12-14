@@ -135,13 +135,40 @@ def _heygen_headers() -> dict[str, str]:
 
 
 async def quota() -> dict:
-    """HeyGen credits left (HeyGen counts quota in 1/60 credit)."""
+    """What is left on the HeyGen account (v3 /users/me). Returns {"credits": number|None, "label": text}."""
     async with httpx.AsyncClient(timeout=20) as client:
-        r = await client.get(f"{HEYGEN}/v2/user/remaining_quota", headers=_heygen_headers())
+        r = await client.get(f"{HEYGEN}/v3/users/me", headers=_heygen_headers())
     if r.status_code >= 400:
-        raise RuntimeError(f"HeyGen said {r.status_code}: {r.text[:200]}")
+        raise RuntimeError(f"HeyGen said {r.status_code}: {_err_text(r)}")
     d = r.json().get("data") or {}
-    return {"credits": round(float(d.get("remaining_quota") or 0) / 60, 1), "details": d.get("details") or {}}
+    kind = d.get("billing_type") or ""
+    if kind == "wallet" and d.get("wallet"):
+        w = d["wallet"]
+        bal = w.get("remaining_balance")
+        if (w.get("currency") or "").lower() == "usd":
+            return {"credits": bal, "label": f"${bal:,.2f} left" if bal is not None else "balance unknown"}
+        return {"credits": bal, "label": f"{bal:,.1f} credits left" if bal is not None else "credits unknown"}
+    if kind == "subscription" and d.get("subscription"):
+        cr = d["subscription"].get("credits") or {}
+        left = sum((cr.get(k) or {}).get("remaining") or 0 for k in ("premium_credits", "add_on_credits"))
+        return {"credits": left, "label": f"{left:,} credits left ({d['subscription'].get('plan') or 'plan'})"}
+    if kind == "usage_based" and d.get("usage_based"):
+        u = d["usage_based"]
+        if u.get("remaining_credits") is not None:
+            return {"credits": u["remaining_credits"], "label": f"{u['remaining_credits']:,.1f} credits left"}
+        return {"credits": None, "label": f"${u.get('spending_current_usd') or 0:,.2f} spent of "
+                                          f"${u.get('spending_cap_usd') or 0:,.2f} cap"}
+    return {"credits": None, "label": "balance not shown by HeyGen"}
+
+
+def _err_text(r: httpx.Response) -> str:
+    try:
+        e = r.json().get("error")
+    except ValueError:
+        return r.text[:300]
+    if isinstance(e, dict):
+        return e.get("message") or e.get("code") or json.dumps(e)[:300]
+    return str(e or r.text[:300])
 
 
 async def ensure_presenter() -> str:
@@ -173,7 +200,7 @@ async def ensure_presenter() -> str:
     return text
 
 
-SIZES = [(1080, 1920), (720, 1280)]
+RESOLUTIONS = ["1080p", "720p"]
 
 
 async def render(vid: int) -> None:
@@ -184,42 +211,68 @@ async def render(vid: int) -> None:
         update(vid, status="failed", error=f"Choose a presenter and voice on Presenter & settings ({e})")
         return
     s = db.all_settings()
-    for w, h in SIZES:
-        err = await _start_render(vid, v, s, w, h)
+    err = ""
+    for res in RESOLUTIONS:
+        err = await _start_render(vid, v, s, res)
         if not err:
             return
-        if not any(k in err.lower() for k in ("resolution", "dimension", "1080", "plan")):
+        if not any(k in err.lower() for k in ("resolution", "1080", "plan", "upgrade")):
             break
     update(vid, status="failed", error=f"HeyGen: {err}")
     db.log("error", f"HeyGen could not start '{v['title']}': {err}")
     db.notify("alert", f"HeyGen could not start the video: {err}", f"/youtube#v{vid}")
 
 
-async def _start_render(vid: int, v, s: dict, width: int, height: int) -> str:
-    """Ask HeyGen for the video. Returns an error text, or '' when it started."""
-    body = {
-        "title": v["title"][:100],
-        "caption": True,
-        "dimension": {"width": width, "height": height},
+def _engine(look_id: str, wanted: str) -> dict | None:
+    """The cheaper Avatar III engine when the chosen look supports it; else HeyGen's default."""
+    look = next((a for a in (_choices_cache.get("data") or ([], []))[0] if a["id"] == look_id), None)
+    engines = (look or {}).get("engines") or []
+    if wanted and wanted != "default" and (wanted in engines or not look):
+        return {"type": wanted}
+    return None
+
+
+async def _start_render(vid: int, v, s: dict, resolution: str) -> str:
+    """Ask HeyGen (v3 POST /videos) for the video. Returns an error text, or '' when it started."""
+    body: dict[str, Any] = {
+        "type": "avatar",
+        "avatar_id": s["heygen_avatar_id"],
+        "script": v["script"],
+        "voice_id": s["heygen_voice_id"],
+        "title": (v["title"] or "Arambhika Short")[:100],
+        "aspect_ratio": "9:16",
+        "resolution": resolution,
+        "fit": "cover",
+        "background": {"type": "color", "value": s["video_background"]},
+        "caption": {"style": "default"},
         "callback_id": f"arambhika-{vid}",
-        "video_inputs": [{
-            "character": {"type": "avatar", "avatar_id": s["heygen_avatar_id"], "avatar_style": "normal"},
-            "voice": {"type": "text", "voice_id": s["heygen_voice_id"], "input_text": v["script"], "speed": 1.0},
-            "background": {"type": "color", "value": s["video_background"]},
-        }],
     }
+    eng = _engine(s["heygen_avatar_id"], s.get("heygen_engine") or "avatar_iii")
+    if eng:
+        body["engine"] = eng
+    headers = {**_heygen_headers(), "Idempotency-Key": f"arambhika-{vid}-{resolution}-{v['updated_at']}"}
     async with httpx.AsyncClient(timeout=60) as client:
-        r = await client.post(f"{HEYGEN}/v2/video/generate", json=body, headers=_heygen_headers())
+        r = await client.post(f"{HEYGEN}/v3/videos", json=body, headers=headers)
+        if r.status_code == 400 and eng and "engine" in _err_text(r).lower():
+            body.pop("engine")  # this look can't use the cheaper engine: let HeyGen pick
+            r = await client.post(f"{HEYGEN}/v3/videos", json=body, headers={**headers, "Idempotency-Key": headers["Idempotency-Key"] + "-d"})
     try:
-        data = r.json()
+        data = r.json().get("data") or {}
     except ValueError:
         data = {}
-    if r.status_code >= 400 or data.get("error") or not (data.get("data") or {}).get("video_id"):
-        err = data.get("error") or r.text[:300]
-        return err.get("message") or json.dumps(err) if isinstance(err, dict) else str(err)
-    update(vid, status="rendering", heygen_id=data["data"]["video_id"], error="")
-    db.log("video", f"HeyGen rendering started for '{v['title']}' ({width}x{height})")
+    if r.status_code >= 400 or not data.get("video_id"):
+        return _err_text(r)
+    update(vid, status="rendering", heygen_id=data["video_id"], error="")
+    db.log("video", f"HeyGen started '{v['title']}' ({resolution}, {(body.get('engine') or {}).get('type', 'HeyGen default engine')})")
     return ""
+
+
+async def _video_info(heygen_id: str) -> dict:
+    async with httpx.AsyncClient(timeout=30) as client:
+        r = await client.get(f"{HEYGEN}/v3/videos/{heygen_id}", headers=_heygen_headers())
+    if r.status_code >= 400:
+        raise RuntimeError(f"HeyGen said {r.status_code}: {_err_text(r)}")
+    return r.json().get("data") or {}
 
 
 async def poll_rendering() -> None:
@@ -227,35 +280,32 @@ async def poll_rendering() -> None:
         rows = c.execute("SELECT * FROM videos WHERE status='rendering' AND heygen_id!=''").fetchall()
     for v in rows:
         try:
-            async with httpx.AsyncClient(timeout=30) as client:
-                r = await client.get(f"{HEYGEN}/v1/video_status.get", params={"video_id": v["heygen_id"]},
-                                     headers=_heygen_headers())
-            d = r.json().get("data") or {}
+            d = await _video_info(v["heygen_id"])
         except Exception as e:
             log.warning("HeyGen status failed: %s", e)
             continue
         status = d.get("status")
         if status == "completed":
-            url = d.get("video_url_caption") or d.get("video_url") or ""
+            url = d.get("captioned_video_url") or d.get("video_url") or ""
             update(v["id"], status="ready", video_url=url, thumbnail_url=d.get("thumbnail_url") or "")
-            db.log("video", f"Video ready: {v['title']}")
+            secs = d.get("duration")
+            db.log("video", f"Video ready: {v['title']}" + (f" ({round(secs)} s)" if secs else ""))
             if db.get_setting("video_mode") == "auto":
                 await publish(v["id"])
             else:
                 db.notify("approval", f"Video ready to watch and approve: {v['title']}", f"/youtube#v{v['id']}")
         elif status == "failed":
-            err = d.get("error")
-            update(v["id"], status="failed", error=f"HeyGen: {json.dumps(err) if isinstance(err, dict) else err}")
+            err = d.get("failure_message") or d.get("failure_code") or "unknown reason"
+            update(v["id"], status="failed", error=f"HeyGen: {err}")
+            db.log("error", f"HeyGen video failed: {v['title']}: {err}")
             db.notify("alert", f"HeyGen video failed: {v['title']}", f"/youtube#v{v['id']}")
 
 
 async def refresh_video_url(vid: int) -> str:
-    """HeyGen links expire after 7 days; ask again for a fresh one."""
+    """HeyGen download links expire; ask again for a fresh one."""
     v = get(vid)
-    async with httpx.AsyncClient(timeout=30) as client:
-        r = await client.get(f"{HEYGEN}/v1/video_status.get", params={"video_id": v["heygen_id"]}, headers=_heygen_headers())
-    d = r.json().get("data") or {}
-    url = d.get("video_url_caption") or d.get("video_url") or v["video_url"]
+    d = await _video_info(v["heygen_id"])
+    url = d.get("captioned_video_url") or d.get("video_url") or v["video_url"]
     update(vid, video_url=url)
     return url
 
@@ -344,8 +394,29 @@ def _voice_fit(v: dict) -> int:
     return score
 
 
+async def _pages(client: httpx.AsyncClient, path: str, params: dict, max_pages: int) -> list[dict]:
+    out: list[dict] = []
+    token = None
+    for _ in range(max_pages):
+        q = dict(params, **({"token": token} if token else {}))
+        r = await client.get(f"{HEYGEN}{path}", params=q, headers=_heygen_headers())
+        if r.status_code >= 400:
+            raise RuntimeError(f"HeyGen said {r.status_code} for {path}: {_err_text(r)}")
+        body = r.json()
+        out += body.get("data") or []
+        token = body.get("next_token")
+        if not body.get("has_more") or not token:
+            break
+    return out
+
+
+def _gender(x: Any) -> str:
+    g = str(x or "").lower()
+    return "male" if g in ("male", "man", "m") else "female" if g in ("female", "woman", "f") else g
+
+
 async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
-    """Stock avatars and voices from HeyGen, best matches for an Indian male salesman first.
+    """Presenter looks and voices from HeyGen (v3), best matches for an Indian male salesman first.
 
     Cached for an hour because the lists are large and rarely change.
     """
@@ -353,35 +424,48 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
     if cached and not force and (db.now() - _choices_cache["at"]).total_seconds() < 3600:
         return cached
     async with httpx.AsyncClient(timeout=30) as client:
-        a = await client.get(f"{HEYGEN}/v2/avatars", headers=_heygen_headers())
-        v = await client.get(f"{HEYGEN}/v2/voices", headers=_heygen_headers())
-    for r in (a, v):
-        if r.status_code >= 400:
-            raise RuntimeError(f"HeyGen said {r.status_code}: {r.text[:200]}")
-    raw_avatars = (a.json().get("data") or {}).get("avatars", [])
-    raw_voices = (v.json().get("data") or {}).get("voices", [])
-    voices = [{"id": x.get("voice_id"), "name": x.get("name") or "", "language": x.get("language") or "",
-               "gender": (x.get("gender") or "").lower(), "preview": x.get("preview_audio") or ""}
-              for x in raw_voices if x.get("voice_id")]
+        raw_looks = await _pages(client, "/v3/avatars/looks", {"limit": 50}, 40)
+        raw_voices: list[dict] = []
+        for params, pages in (({"type": "private", "limit": 100}, 3),
+                              ({"type": "public", "language": "en", "locale": "en-IN", "gender": "male", "limit": 50}, 4),
+                              ({"type": "public", "language": "hi", "gender": "male", "limit": 50}, 4),
+                              ({"type": "public", "language": "en", "gender": "male", "limit": 50}, 6)):
+            try:
+                raw_voices += await _pages(client, "/v3/models/audio/voices", params, pages)
+            except RuntimeError as e:
+                log.warning("HeyGen voices %s: %s", params, e)
+    seen: set[str] = set()
+    voices = []
+    for x in raw_voices:
+        vid = x.get("voice_id")
+        if not vid or vid in seen or (x.get("status") and x["status"] != "ACTIVE"):
+            continue
+        seen.add(vid)
+        lang = " ".join(filter(None, [x.get("language") or "", x.get("locale") or ""]))
+        voices.append({"id": vid, "name": x.get("name") or vid, "language": lang, "gender": _gender(x.get("gender")),
+                       "preview": x.get("preview_audio_url") or "", "tags": [str(t) for t in (x.get("tags") or [])]})
     voice_names = {x["id"]: x["name"] for x in voices}
     avatars = []
-    for x in raw_avatars:
-        if not x.get("avatar_id"):
+    for x in raw_looks:
+        if not x.get("id") or (x.get("status") and str(x["status"]).lower() not in ("completed", "active", "ready")):
             continue
-        av = {"id": x["avatar_id"], "name": x.get("avatar_name") or x["avatar_id"],
-              "gender": (x.get("gender") or "").lower(), "image": x.get("preview_image_url") or "",
-              "video": x.get("preview_video_url") or "", "premium": bool(x.get("premium")),
-              "tags": [str(t) for t in (x.get("tags") or [])], "voice_id": x.get("default_voice_id") or ""}
+        engines = [str(e) for e in (x.get("supported_api_engines") or [])]
+        av = {"id": x["id"], "name": x.get("name") or x["id"], "gender": _gender(x.get("gender")),
+              "image": x.get("preview_image_url") or "", "video": x.get("preview_video_url") or "",
+              "premium": bool(engines) and "avatar_iii" not in engines and "avatar_iv" not in engines,
+              "tags": [str(t) for t in (x.get("tags") or [])] + ([x["avatar_type"]] if x.get("avatar_type") else []),
+              "voice_id": x.get("default_voice_id") or "", "engines": engines,
+              "portrait": x.get("preferred_orientation") == "portrait"}
         av["voice_name"] = voice_names.get(av["voice_id"], "")
         avatars.append(av)
     for av in avatars:
-        av["fit"] = _avatar_fit(av)
+        av["fit"] = _avatar_fit(av) + (1 if av["portrait"] else 0)
         # An Indian-sounding male matching voice is a strong hint the avatar is Indian too.
         if av["voice_name"] and _has(av["voice_name"], INDIAN_HINTS):
             av["fit"] += 3
         av["suggested"] = av["gender"] == "male" and av["fit"] >= 5
     for vo in voices:
-        vo["fit"] = _voice_fit(vo)
+        vo["fit"] = _voice_fit(vo) + (3 if "en-in" in vo["language"].lower() or "hi" in vo["language"].lower().split() else 0)
         vo["suggested"] = vo["gender"] == "male" and vo["fit"] >= 5
     avatars.sort(key=lambda x: (-x["fit"], x["premium"], x["name"].lower()))
     voices.sort(key=lambda x: (-x["fit"], x["language"].lower(), x["name"].lower()))
