@@ -166,9 +166,17 @@ async def run(task: str, system: list[dict[str, Any]], messages: list[dict[str, 
         if resp.stop_reason == "refusal":
             raise RuntimeError("Claude declined this request")
         calls = [b for b in resp.content if b.type == "tool_use"]
-        for b in calls:
-            if b.name == final_tool.name:
-                return Result(final=dict(b.input), ctx=ctx, usd=total, turns=turn)
+        final = next((b for b in calls if b.name == final_tool.name), None)
+        if final is not None:
+            # Run any tools called alongside the final one (e.g. send_file), then finish.
+            for b in calls:
+                if b is not final and b.name in by_name and by_name[b.name].fn is not None:
+                    ctx.trace.append(f"{b.name}({_result_text(b.input)[:150]})")
+                    try:
+                        await by_name[b.name].fn(dict(b.input), ctx)
+                    except Exception as e:
+                        log.warning("tool %s failed: %s", b.name, e)
+            return Result(final=dict(final.input), ctx=ctx, usd=total, turns=turn)
         msgs.append({"role": "assistant", "content": resp.content})
         if not calls:
             # It answered in plain text instead of calling the final tool: ask once more.

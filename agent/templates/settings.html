@@ -21,6 +21,9 @@
   <label>Claude model <input name="reply_model" value="{{ settings.reply_model }}"></label>
   <label>Thinking effort <select name="reply_effort">{% for e in ['low','medium','high'] %}<option {{ 'selected' if settings.reply_effort == e }}>{{ e }}</option>{% endfor %}</select></label>
   <label>Product link start <input name="store_product_url" value="{{ settings.store_product_url }}"></label>
+  <label>Claude budget per month (US$) <input type="number" step="1" min="0" name="claude_monthly_budget_usd" value="{{ settings.claude_monthly_budget_usd }}"></label>
+  <label>Nightly learning review <select name="learn_daily"><option value="1" {{ 'selected' if settings.learn_daily }}>On</option><option value="0" {{ 'selected' if not settings.learn_daily }}>Off</option></select></label>
+  <label>Review time <input type="time" name="learn_time" value="{{ settings.learn_time }}"></label>
   </div>
   <button class="primary">Save settings</button>
 </form>

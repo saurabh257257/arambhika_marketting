@@ -14,7 +14,7 @@
    else 'kb' if path.startswith(('/kb','/products'))
    else 'more' %}
 {% set subnav = {
-  'chats': [('/chats','All chats'), ('/approvals','Waiting for you'), ('/leads','Leads')],
+  'chats': [('/chats','All chats'), ('/questions','Questions'), ('/approvals','Waiting for you'), ('/leads','Leads')],
   'youtube': [('/youtube','Videos & schedule'), ('/videos','Make a video'), ('/videos/setup','Presenter & settings')],
   'kb': [('/kb','Details'), ('/kb/products','Products')],
   'more': [('/alerts','Alerts'), ('/settings','Settings'), ('/keys','Keys'), ('/activity','Activity log')],
@@ -30,7 +30,7 @@
   <a class="icon {{ 'on' if section == 'more' and path != '/alerts' }}" href="/settings" title="Settings and keys">⚙️</a>
 </header>
 <nav class="sub-nav">
-  {% for href, label in subnav %}<a href="{{ href }}" class="{{ 'on' if path == href or (href == '/kb/products' and path.startswith('/kb/products')) or (href == '/chats' and path.startswith('/chats')) }}">{{ label }}{% if href == '/approvals' and pending %} <b class="pill">{{ pending }}</b>{% endif %}</a>{% endfor %}
+  {% for href, label in subnav %}<a href="{{ href }}" class="{{ 'on' if path == href or (href == '/kb/products' and path.startswith('/kb/products')) or (href == '/chats' and path.startswith('/chats')) }}">{{ label }}{% if href == '/approvals' and pending %} <b class="pill">{{ pending }}</b>{% endif %}{% if href == '/questions' and open_questions %} <b class="pill">{{ open_questions }}</b>{% endif %}</a>{% endfor %}
 </nav>
 {% if settings.kill_switch %}<div class="banner danger">Kill switch is ON. The agent sends nothing automatically. <form method="post" action="/kill" class="inline"><input type="hidden" name="on" value="0"><button>Turn off</button></form></div>{% endif %}
 {% if flash %}<div class="banner">{{ flash }}</div>{% endif %}

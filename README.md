@@ -13,6 +13,26 @@ Instagram come next.
 - Secrets: only in `/etc/arambhika/agent.env` on the server, set from the dashboard **Keys** page.
   Nothing secret is ever committed here.
 
+### The agent and how it learns
+
+All Claude work runs through one agent loop (`agent/core.py`): Claude calls our tools
+(`agent/tools.py`) as many times as it needs, then finishes with a final tool.
+
+- **WhatsApp** (`brain.py`, `replies.py`): searches products, notes and files, searches the knowledge
+  base, reads and saves customer notes, sends product pictures and files, and asks Saurabh when it
+  doesn't know (`ask_saurabh` puts the question on the Questions page). Replies come in 1-3 short
+  messages in the customer's language. A price that isn't in Zoho or the knowledge base is removed
+  from the reply (only that line) and becomes a question for Saurabh.
+- **Learning**: answers on the Questions page and the "Teach" box under any agent reply are saved to
+  the knowledge base and used from the next reply. Saurabh's own sent replies are shown to the agent
+  as style examples. Every night (`jobs.py`) the agent reviews the day's chats and suggests new
+  knowledge, which stays off until approved.
+- **Marketing**: the daily Shorts script is written by the same agent (it checks recent videos and
+  their views, what customers ask, and product details), then HeyGen renders it with the presenter
+  and voice chosen on Presenter & settings. YouTube comment replies are drafted by the agent too.
+- **Cost**: every Claude call is logged with its estimated cost; at the monthly budget (Settings,
+  default $30) the agent stops calling Claude and raises an alert.
+
 ### Safety rules (always on)
 
 - Approval mode by default: every reply waits for a person in **Approvals**.

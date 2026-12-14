@@ -115,7 +115,10 @@ async def respond(phone: str) -> None:
         if not ok:
             return
     for f in files:
-        await send_file(phone, f["file_id"], f.get("caption", ""))
+        if f.get("file_id"):
+            await send_file(phone, f["file_id"], f.get("caption", ""))
+        elif f.get("link"):
+            await send_picture_link(phone, f["link"], f.get("caption", ""))
 
 
 async def send_file(phone: str, file_id: int, caption: str = "", *, manual: bool = False) -> tuple[bool, str]:
@@ -141,6 +144,18 @@ async def send_file(phone: str, file_id: int, caption: str = "", *, manual: bool
         return False, err
     db.log("whatsapp", f"Sent file {file_id} to {phone}")
     return True, "sent"
+
+
+async def send_picture_link(phone: str, url: str, caption: str = "") -> tuple[bool, str]:
+    allowed, reason = guard.can_send(phone)
+    if not allowed:
+        return False, reason
+    ok, wa_id, err = await whatsapp.send_image_link(phone, url, caption)
+    db.add_message(phone, "out", "[picture]" + (f" {caption}" if caption else ""), "sent" if ok else "failed", "agent",
+                   wa_id=wa_id or None, kind="file", meta={"link": url, "error": err})
+    if not ok:
+        db.log("error", f"Picture to {phone} failed: {err}")
+    return ok, err or "sent"
 
 
 async def send(mid: int, *, manual: bool = False, edited_text: str | None = None) -> tuple[bool, str]:

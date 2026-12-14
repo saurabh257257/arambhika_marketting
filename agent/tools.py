@@ -8,10 +8,7 @@ from typing import Any
 from . import db
 from .core import Context, Tool
 
-try:  # product notes and files (dashboard Knowledge base)
-    from . import library  # type: ignore
-except ImportError:  # pragma: no cover - older dashboard without the library module
-    library = None  # type: ignore
+from . import library
 
 
 def _obj(props: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
@@ -43,7 +40,7 @@ def _num(v: Any) -> float | None:
 
 
 def _extras(ids: list[str]) -> dict[str, Any]:
-    if library is None or not ids:
+    if not ids:
         return {}
     try:
         return library.extras(ids)
@@ -61,6 +58,8 @@ def product_view(p: dict[str, Any], full: bool = False) -> dict[str, Any]:
         out["stock"] = st
     if p.get("url"):
         out["link"] = f"{base}{p['url']}"
+    if library.zoho_image_url(p):
+        out["has_store_picture"] = True
     desc = p.get("description") or ""
     out["details"] = desc if full else desc[:200]
     return out
@@ -171,18 +170,30 @@ async def ask_saurabh(inp: dict[str, Any], ctx: Context) -> Any:
 
 
 async def send_file(inp: dict[str, Any], ctx: Context) -> Any:
-    if library is None:
-        return "Files are not available yet."
     with db.connect() as c:
         row = c.execute("SELECT * FROM product_files WHERE id=?", (int(inp["file_id"]),)).fetchone()
     if not row:
         return "No file with that id. Use get_product to see files."
     if len(ctx.attachments) >= 3:
         return "Already sending 3 files; that is enough for one reply."
-    if any(a["file_id"] == row["id"] for a in ctx.attachments):
+    if any(a.get("file_id") == row["id"] for a in ctx.attachments):
         return "Already added."
     ctx.attachments.append({"file_id": row["id"], "caption": (inp.get("caption") or row["label"] or "")[:900]})
     return f"Will send '{row['label'] or row['original_name']}' after your reply."
+
+
+async def send_product_picture(inp: dict[str, Any], ctx: Context) -> Any:
+    with db.connect() as c:
+        row = c.execute("SELECT * FROM products WHERE id=?", (inp["product_id"],)).fetchone()
+    url = library.zoho_image_url(row) if row else ""
+    if not url:
+        return "This product has no store picture. Check its files with get_product."
+    if len(ctx.attachments) >= 3:
+        return "Already sending 3 files; that is enough for one reply."
+    if any(a.get("link") == url for a in ctx.attachments):
+        return "Already added."
+    ctx.attachments.append({"link": url, "caption": (inp.get("caption") or row["name"])[:900]})
+    return f"Will send the picture of {row['name']} after your reply."
 
 
 async def recent_videos(inp: dict[str, Any], ctx: Context) -> Any:
@@ -288,6 +299,8 @@ T_ASK = Tool("ask_saurabh",
              ask_saurabh)
 T_FILE = Tool("send_file", "Send a product photo or document (from the files listed on a product) after your reply.",
               _obj({"file_id": {"type": "integer"}, "caption": {"type": "string"}}, ["file_id"]), send_file)
+T_PIC = Tool("send_product_picture", "Send the product's main store picture (when has_store_picture is true) after your reply.",
+             _obj({"product_id": {"type": "string"}, "caption": {"type": "string"}}, ["product_id"]), send_product_picture)
 T_VIDEOS = Tool("recent_videos", "Our recent YouTube Shorts with views and likes, newest first. Avoid repeating topics.",
                 _obj({"limit": {"type": "integer"}}, []), recent_videos)
 T_QUESTIONS = Tool("common_questions", "Recent customer WhatsApp messages: what people ask about.", _obj({}), common_questions)
@@ -311,7 +324,7 @@ REPLY_SCHEMA = _obj({
 T_REPLY = Tool("reply", "Finish: the WhatsApp reply to send and your notes on this lead. Call exactly once, last.",
                REPLY_SCHEMA, final=True)
 
-SALES_TOOLS = [T_SEARCH, T_PRODUCT, T_CATS, T_KB, T_PROFILE, T_NOTE, T_ASK, T_FILE, T_REPLY]
+SALES_TOOLS = [T_SEARCH, T_PRODUCT, T_CATS, T_KB, T_PROFILE, T_NOTE, T_ASK, T_FILE, T_PIC, T_REPLY]
 
 SCRIPT_SCHEMA = _obj({
     "product_id": {"type": "string", "description": "The product the video is about"},

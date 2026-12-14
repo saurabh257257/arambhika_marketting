@@ -131,3 +131,27 @@ async def send_media(phone: str, path, mime: str, caption: str = "", filename: s
         err = data.get("error", {})
         return False, "", f"{err.get('code', r.status_code)}: {err.get('message', r.text[:300])}"
     return True, (data.get("messages") or [{}])[0].get("id", ""), ""
+
+
+async def send_image_link(phone: str, url: str, caption: str = "") -> tuple[bool, str, str]:
+    """Send a picture that is already online (e.g. the store's product image)."""
+    token = config.get("WA_ACCESS_TOKEN")
+    number_id = config.get("WA_PHONE_NUMBER_ID")
+    if not token or not number_id:
+        return False, "", "WhatsApp token or phone number ID not set (Keys page)"
+    image: dict = {"link": url}
+    if caption:
+        image["caption"] = caption[:1000]
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            r = await client.post(f"https://graph.facebook.com/{GRAPH_VERSION}/{number_id}/messages",
+                                  headers={"Authorization": f"Bearer {token}"},
+                                  json={"messaging_product": "whatsapp", "recipient_type": "individual", "to": phone,
+                                        "type": "image", "image": image})
+        data = r.json()
+    except Exception as e:
+        return False, "", f"send failed: {e}"
+    if r.status_code >= 400:
+        err = data.get("error", {})
+        return False, "", f"{err.get('code', r.status_code)}: {err.get('message', r.text[:300])}"
+    return True, (data.get("messages") or [{}])[0].get("id", ""), ""

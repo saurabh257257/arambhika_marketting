@@ -1,0 +1,53 @@
+{% extends "base.html" %}{% block title %}Questions · Arambhika{% endblock %}{% block body %}
+<section class="card">
+  <h2>Questions for you</h2>
+  <p class="muted">When the agent doesn't know an answer, it asks you here. Your answer goes to the customer and is saved, so next time the agent answers by itself.</p>
+  {% for q in open_q %}
+  <form method="post" action="/questions/{{ q.id }}/answer" class="card" id="q{{ q.id }}">
+    <p><b>{{ q.question }}</b><br>
+      <span class="muted small">{% if q.phone %}<a href="/chats/{{ q.phone }}">{{ q.name or ('+' ~ q.phone) }}</a> · {% endif %}{{ q.created_at|local }}{% if q.why %} · {{ q.why }}{% endif %}</span></p>
+    {% if q.customer_words %}<p class="muted small">Customer wrote: “{{ q.customer_words }}”</p>{% endif %}
+    <textarea name="answer" rows="3" placeholder="Your answer, as you would say it to the customer" required></textarea>
+    <div class="row">
+      {% if q.phone %}<label class="row small"><input type="checkbox" name="send" value="1" checked> Send to customer</label>{% endif %}
+      <label class="row small"><input type="checkbox" name="save" value="1" checked> Agent remembers it</label>
+    </div>
+    <div class="row"><button class="primary">Answer</button>
+      <button formaction="/questions/{{ q.id }}/dismiss" class="small">Not needed</button></div>
+  </form>
+  {% else %}
+  <p class="muted">No open questions. 👍</p>
+  {% endfor %}
+</section>
+
+<section class="card" id="suggestions">
+  <div class="row between"><h2>Things the agent learned</h2>
+    <form method="post" action="/learn/run"><button class="small">Review today's chats now</button></form></div>
+  <p class="muted">Every night (at {{ settings.learn_time }}) the agent reads the day's chats and suggests new knowledge. Nothing is used until you approve it.</p>
+  {% for k in sugg %}
+  <form method="post" action="/kb/{{ k.id }}/approve" class="card">
+    <input name="title" value="{{ k.title }}" required>
+    <textarea name="body" rows="3" required>{{ k.body }}</textarea>
+    <div class="row"><button class="primary">Approve</button>
+      <button formaction="/kb/{{ k.id }}/delete" class="small" onclick="return confirm('Delete this suggestion?')">Delete</button>
+      <span class="muted small">{{ k.source }}</span></div>
+  </form>
+  {% else %}
+  <p class="muted">No suggestions waiting.</p>
+  {% endfor %}
+</section>
+
+<section class="card">
+  <h2>Recently learned</h2>
+  {% for k in taught %}<p><b>{{ k.title }}</b><br>{{ k.body }}<br><span class="muted small">{{ k.source }} · {{ k.updated_at|local }} · <a href="/kb">edit</a></span></p>
+  {% else %}<p class="muted">Nothing yet. Use "Teach" under any agent reply in a chat, or answer a question above.</p>{% endfor %}
+  {% if done_q %}<details><summary class="muted">Answered questions</summary>
+  {% for q in done_q %}<p class="small"><b>{{ q.question }}</b><br>{{ q.answer or q.status }}</p>{% endfor %}</details>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Claude cost this month</h2>
+  <p><b>${{ '%.2f'|format(spend) }}</b> of ${{ settings.claude_monthly_budget_usd }} budget{% if settings.claude_monthly_budget_usd and spend >= settings.claude_monthly_budget_usd %} · <span class="error">budget used up, the agent is paused</span>{% endif %}</p>
+  {% if by_task %}<p class="muted small">{% for t in by_task %}{{ t.task }}: {{ t.n }} calls, ${{ '%.2f'|format(t.usd) }}{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}
+</section>
+{% endblock %}
