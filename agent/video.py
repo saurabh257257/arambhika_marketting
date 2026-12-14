@@ -246,7 +246,7 @@ async def ensure_presenter() -> str:
     avatars, voices = await heygen_choices()
     note = []
     if not s["heygen_avatar_id"]:
-        pool = shortlist(avatars, voices)[0] or [a for a in avatars if a["gender"] == "male" and a["cheap"]] or avatars
+        pool = shortlist(avatars, voices)[0] or avatars
         if not pool:
             raise RuntimeError("HeyGen returned no presenters")
         a = pool[0]
@@ -298,12 +298,14 @@ async def render(vid: int) -> None:
 
 
 # HeyGen engines, cheapest first. Rough API cost for a 30 second Short (Dec 2026, HeyGen does not publish one table).
-ENGINE_ORDER = ["avatar_iii", "avatar_iv", "heygen-avatar-6-turbo", "heygen-avatar-6", "avatar_v"]
+# Order by HeyGen's API price for studio avatars (help.heygen.com "API pricing explained", Dec 2026, per minute):
+# Avatar III $0.99, Avatar 6 Turbo 1080p $3.00, Avatar IV $4.83, Avatar 6 1080p $6.00, Avatar V $7.20.
+ENGINE_ORDER = ["avatar_iii", "heygen-avatar-6-turbo", "avatar_iv", "heygen-avatar-6", "avatar_v"]
+ENGINE_PER_MIN = {"avatar_iii": 0.99, "heygen-avatar-6-turbo": 3.00, "avatar_iv": 4.83, "heygen-avatar-6": 6.00,
+                  "avatar_v": 7.20}
 ENGINE_NAMES = {"avatar_iii": "Avatar III", "avatar_iv": "Avatar IV", "heygen-avatar-6-turbo": "Avatar 6 Turbo",
                 "heygen-avatar-6": "Avatar 6", "avatar_v": "Avatar V"}
-ENGINE_COST = {"avatar_iii": "about $0.30", "avatar_iv": "about $1 to $2", "heygen-avatar-6-turbo": "about $1.50",
-               "heygen-avatar-6": "about $3", "avatar_v": "about $3.50"}
-
+ENGINE_COST = {e: f"about ${p / 2:.2f}" for e, p in ENGINE_PER_MIN.items()}  # for a 30 second Short
 
 async def look_engines(look_id: str) -> list[str]:
     """Engines HeyGen allows for this presenter look ([] if HeyGen does not say)."""
@@ -326,7 +328,7 @@ def pick_engine(engines: list[str], wanted: str) -> tuple[str | None, str]:
     can = ", ".join(f"{ENGINE_NAMES.get(e, e)} ({ENGINE_COST.get(e, 'cost unknown')})"
                     for e in ENGINE_ORDER if e in engines) or "an engine HeyGen did not name"
     return None, (f"This presenter can't use {ENGINE_NAMES.get(wanted, wanted)}; it only works with {can} per Short. "
-                  "Choose a presenter marked 'Cheapest' on Presenter & settings, or set the engine to "
+                  "Choose another presenter on Presenter & settings, or set the engine to "
                   "'Cheapest this presenter allows' there, then approve again.")
 
 
@@ -528,7 +530,7 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
     if cached and not force and (db.now() - _choices_cache["at"]).total_seconds() < 3600:
         return cached
     async with httpx.AsyncClient(timeout=30) as client:
-        raw_looks = await _pages(client, "/v3/avatars/looks", {"limit": 50}, 40)
+        raw_looks = await _pages(client, "/v3/avatars/looks", {"limit": 50}, 100)
         raw_voices: list[dict] = []
         for params, pages in (({"type": "private", "limit": 100}, 3),
                               ({"type": "public", "language": "en", "locale": "en-IN", "gender": "male", "limit": 50}, 4),
@@ -557,14 +559,20 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
         av = {"id": x["id"], "name": x.get("name") or x["id"], "gender": _gender(x.get("gender")),
               "image": x.get("preview_image_url") or "", "video": x.get("preview_video_url") or "",
               "premium": bool(engines) and "avatar_iii" not in engines and "avatar_iv" not in engines,
-              "cheap": not engines or "avatar_iii" in engines,
+              "best_engine": next((e for e in ENGINE_ORDER if e in engines), ""),
               "engine_note": ", ".join(ENGINE_NAMES.get(e, e) for e in ENGINE_ORDER if e in engines),
               "tags": [str(t) for t in (x.get("tags") or [])] + ([x["avatar_type"]] if x.get("avatar_type") else []),
               "voice_id": x.get("default_voice_id") or "", "engines": engines,
               "portrait": x.get("preferred_orientation") == "portrait"}
         av["voice_name"] = voice_names.get(av["voice_id"], "")
         avatars.append(av)
+    known = [ENGINE_ORDER.index(a["best_engine"]) for a in avatars if a["best_engine"]]
+    lowest = min(known) if known else 0
     for av in avatars:
+        rank = ENGINE_ORDER.index(av["best_engine"]) if av["best_engine"] else lowest
+        av["cost_rank"] = rank
+        av["cheap"] = rank == lowest   # cheapest engine any presenter on this account can use
+        av["cost"] = ENGINE_COST.get(av["best_engine"] or ENGINE_ORDER[lowest], "")
         av["fit"] = _avatar_fit(av) + (1 if av["portrait"] else 0)
         # An Indian-sounding male matching voice is a strong hint the avatar is Indian too.
         if av["voice_name"] and _has(av["voice_name"], INDIAN_HINTS):
@@ -573,7 +581,7 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
     for vo in voices:
         vo["fit"] = _voice_fit(vo) + (3 if "en-in" in vo["language"].lower() or "hi" in vo["language"].lower().split() else 0)
         vo["suggested"] = vo["gender"] == "male" and vo["fit"] >= 5
-    avatars.sort(key=lambda x: (not x["cheap"], -x["fit"], x["premium"], x["name"].lower()))
+    avatars.sort(key=lambda x: (x["cost_rank"], -x["fit"], x["name"].lower()))
     voices.sort(key=lambda x: (-x["fit"], x["language"].lower(), x["name"].lower()))
     _choices_cache.update(data=(avatars, voices), at=db.now())
     return avatars, voices
@@ -596,11 +604,13 @@ def shortlist(avatars: list[dict], voices: list[dict], avatar_id: str = "", voic
     """Saurabh's picker: at most 10 cheapest (Avatar III) presenters that look Indian, and at most 10 voices that
     suit Hindi + English. Indian-looking is a guess from names; if fewer than 10, cheap men fill up the list and
     are marked 'check photo'. The current choice is always shown first."""
-    cheap = [a for a in avatars if a.get("cheap")]
-    picked = [dict(a, guess=False) for a in cheap if _indian(a)]
-    if len(picked) < PICK_MAX:
-        ids = {a["id"] for a in picked}
-        picked += [dict(a, guess=True) for a in cheap if a["gender"] == "male" and a["id"] not in ids]
+    ranked = sorted(avatars, key=lambda x: (x.get("cost_rank", 0), not _indian(x), x["gender"] != "male", -x["fit"]))
+    pool = [a for a in ranked if _indian(a) or a["gender"] == "male"]
+    picked: list[dict] = []
+    for rank in sorted({a.get("cost_rank", 0) for a in pool}):
+        if len(picked) >= 3:   # only the cheapest price level; the next one only if there are under 3 choices
+            break
+        picked += [dict(a, guess=not _indian(a)) for a in pool if a.get("cost_rank", 0) == rank]
     picked = picked[:PICK_MAX]
     vo = [v for v in voices if _hinglish_voice(v)]
     vo.sort(key=lambda v: (v["gender"] != "male", -v["fit"]))

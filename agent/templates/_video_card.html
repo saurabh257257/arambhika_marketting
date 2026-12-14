@@ -13,7 +13,7 @@
     <div class="row">
       <button class="primary" name="action" value="render">Approve script &amp; make video</button>
       <button name="action" value="save">Save</button><button class="small" name="action" value="reject">Reject</button></div>
-    <p class="muted small">Making the video uses HeyGen credit: {{ "about $0.30 with Avatar III" if settings.heygen_engine == "avatar_iii" else "$0.30 to $3.50 depending on the engine" }} for a 30 second Short.</p>
+    <p class="muted small">Making the video uses HeyGen credit: about $0.50 to $3.60 for a 30 second Short, depending on the presenter (cost shown on Presenter &amp; settings).</p>
   </form>
   {% elif v.status == 'ready' or (v.status == 'failed' and v.video_url) %}
   <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">

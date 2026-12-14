@@ -326,6 +326,7 @@ def test_avatar6_only_presenter_is_stopped_before_spending(monkeypatch):
     with db.connect() as c:
         c.execute("INSERT INTO videos(day,title,script,status,created_at,updated_at) VALUES('d','Busbar','Short one.','failed',?,?)",
                   (db.iso(), db.iso()))
+    db.set_setting("heygen_engine", "avatar_iii")
     sent = []
 
     def handler(request: httpx.Request):
@@ -357,9 +358,12 @@ def test_picker_shows_only_cheap_indian_presenters_and_hinglish_voices(monkeypat
     many = avatars + [dict(avatars[1], id=f"r{i}", name=f"Rahul {i}") for i in range(15)]
     a, v = video.shortlist(many, voices)
     assert len(a) == 10 and all(x["cheap"] for x in a)
+    a, _ = video.shortlist(avatars, voices)
+    assert [x["id"] for x in a] == ["a_rahul", "a_leo", "a_tom"]  # under 3 at the cheapest level, so dearer ones follow
     assert {x["id"] for x in v} == {"v_prabhat", "v_kunal", "v_madhur"}
     with TestClient(web.app, base_url="https://testserver") as client:
         client.post("/login", data={"password": "abcdefghij"})
         page = client.get("/videos/setup").text
-        assert "Rahul Business Suit" in page and "Tom Casual" not in page and "Anna in Office" not in page
+        assert "Rahul Business Suit" in page and "Anna in Office" not in page
+        assert page.index("Rahul Business Suit") < page.index("Tom Casual")  # cheapest first
         assert "Madhur" in page and "Jenny" not in page and "Guy" not in page

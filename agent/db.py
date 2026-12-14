@@ -100,7 +100,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "video_language": "Simple Indian English with a few everyday Hindi words (light Hinglish), easy for an Indian English voice to read aloud",
     "heygen_avatar_id": "",
     "heygen_voice_id": "",
-    "heygen_engine": "avatar_iii",    # cheapest HeyGen engine; avatar_iv looks more natural but costs more
+    "heygen_engine": "auto",          # auto = cheapest engine the chosen presenter allows
     "video_background": "#0f766e",
     "youtube_privacy": "public",
     "password_hash": "",
