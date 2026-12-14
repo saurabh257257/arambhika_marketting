@@ -1,10 +1,10 @@
 {% extends "base.html" %}{% block body %}
 <div class="row between"><h2>Daily videos</h2>
-  <div class="row"><a href="/videos/setup">Video settings</a>
+  <div class="row"><a href="/videos/setup">Presenter, voice &amp; settings</a>
   <form method="post" action="/videos/new"><button class="primary">Write a new video script</button></form></div></div>
 <p class="muted">{% if settings.video_daily %}A new script is written every day at {{ settings.video_time }}.{% else %}Daily videos are off. Turn them on in Video settings.{% endif %}
  Steps: script → you approve → HeyGen makes the video → you watch and approve → posted on YouTube ({{ settings.youtube_privacy }}).
- {% if not heygen %}<b>HeyGen key missing.</b>{% endif %} {% if not yt %}<b>YouTube not connected.</b>{% endif %}</p>
+ {% if not heygen %}<b>HeyGen key missing.</b>{% elif not settings.heygen_avatar_id or not settings.heygen_voice_id %}<b><a href="/videos/setup">Choose the presenter and voice first.</a></b>{% endif %} {% if not yt %}<b>YouTube not connected.</b>{% endif %}</p>
 {% for v in rows %}
 <div class="card" id="v{{ v.id }}">
   <div class="row between"><b>{{ v.title or '(no title)' }}</b><span class="tag {{ 'ok' if v.status == 'published' else ('warn' if v.status in ['script_ready','ready'] else '') }}">{{ v.status }}</span></div>

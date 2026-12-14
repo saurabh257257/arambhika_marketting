@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -239,16 +240,95 @@ async def refresh_stats() -> None:
             update(r["id"], stats=json.dumps(found[r["youtube_id"]]))
 
 
-async def heygen_choices() -> tuple[list[dict], list[dict]]:
+# Words that hint an avatar or voice fits "Indian male B2B salesman". HeyGen has no country field, so the
+# shortlist is a best guess from names; the full list stays one tap away on the page.
+INDIAN_HINTS = (
+    "india", "indian", "hindi", "desi", "hinglish", "en-in", "hi-in",
+    "aarav", "aditya", "ajay", "akash", "amit", "anand", "anil", "ankit", "arjun", "arun", "ashok", "deepak",
+    "dev", "gaurav", "harsh", "kabir", "karan", "kunal", "madhur", "manish", "manoj", "mohit", "nikhil",
+    "nitin", "prabhat", "pradeep", "pranav", "prakash", "rahul", "raj", "rajesh", "rakesh", "ravi", "rehaan",
+    "rohan", "rohit", "sachin", "sanjay", "saurabh", "shiv", "siddharth", "sunil", "suresh", "tarun", "varun",
+    "vijay", "vikram", "vikas", "vivek", "yash",
+)
+BUSINESS_HINTS = ("suit", "business", "office", "professional", "formal", "blazer", "executive", "sales",
+                  "presenter", "corporate", "shirt", "tie", "meeting", "desk", "studio")
+
+_choices_cache: dict[str, Any] = {}
+
+
+def _has(text: str, words: tuple[str, ...]) -> bool:
+    t = (text or "").lower()
+    return any(re.search(rf"(?<![a-z]){re.escape(w)}(?![a-z])", t) for w in words)
+
+
+def _avatar_fit(a: dict) -> int:
+    """Higher is a better match for an Indian male business presenter."""
+    text = " ".join([a["name"] or "", " ".join(a["tags"])])
+    score = 0
+    if a["gender"] == "male":
+        score += 2
+    if _has(text, INDIAN_HINTS):
+        score += 3
+    if _has(text, BUSINESS_HINTS):
+        score += 1
+    return score
+
+
+def _voice_fit(v: dict) -> int:
+    text = f"{v['name']} {v['language']}"
+    score = 0
+    if v["gender"] == "male":
+        score += 2
+    lang = (v["language"] or "").lower()
+    if "english" in lang or "hindi" in lang:
+        score += 1
+    if _has(text, INDIAN_HINTS):
+        score += 3
+    return score
+
+
+async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
+    """Stock avatars and voices from HeyGen, best matches for an Indian male salesman first.
+
+    Cached for an hour because the lists are large and rarely change.
+    """
+    cached = _choices_cache.get("data")
+    if cached and not force and (db.now() - _choices_cache["at"]).total_seconds() < 3600:
+        return cached
     async with httpx.AsyncClient(timeout=30) as client:
         a = await client.get(f"{HEYGEN}/v2/avatars", headers=_heygen_headers())
         v = await client.get(f"{HEYGEN}/v2/voices", headers=_heygen_headers())
-    avatars = (a.json().get("data") or {}).get("avatars", [])
-    voices = (v.json().get("data") or {}).get("voices", [])
-    avatars = [{"id": x.get("avatar_id"), "name": x.get("avatar_name"), "image": x.get("preview_image_url")} for x in avatars]
-    voices = [{"id": x.get("voice_id"), "name": x.get("name"), "language": x.get("language"), "gender": x.get("gender"),
-               "preview": x.get("preview_audio")} for x in voices]
-    voices.sort(key=lambda x: (0 if (x["language"] or "").lower().startswith(("hindi", "english")) else 1, x["language"] or ""))
+    for r in (a, v):
+        if r.status_code >= 400:
+            raise RuntimeError(f"HeyGen said {r.status_code}: {r.text[:200]}")
+    raw_avatars = (a.json().get("data") or {}).get("avatars", [])
+    raw_voices = (v.json().get("data") or {}).get("voices", [])
+    voices = [{"id": x.get("voice_id"), "name": x.get("name") or "", "language": x.get("language") or "",
+               "gender": (x.get("gender") or "").lower(), "preview": x.get("preview_audio") or ""}
+              for x in raw_voices if x.get("voice_id")]
+    voice_names = {x["id"]: x["name"] for x in voices}
+    avatars = []
+    for x in raw_avatars:
+        if not x.get("avatar_id"):
+            continue
+        av = {"id": x["avatar_id"], "name": x.get("avatar_name") or x["avatar_id"],
+              "gender": (x.get("gender") or "").lower(), "image": x.get("preview_image_url") or "",
+              "video": x.get("preview_video_url") or "", "premium": bool(x.get("premium")),
+              "tags": [str(t) for t in (x.get("tags") or [])], "voice_id": x.get("default_voice_id") or ""}
+        av["voice_name"] = voice_names.get(av["voice_id"], "")
+        avatars.append(av)
+    for av in avatars:
+        av["fit"] = _avatar_fit(av)
+        # An Indian-sounding male matching voice is a strong hint the avatar is Indian too.
+        if av["voice_name"] and _has(av["voice_name"], INDIAN_HINTS):
+            av["fit"] += 3
+        av["suggested"] = av["gender"] == "male" and av["fit"] >= 5
+    for vo in voices:
+        vo["fit"] = _voice_fit(vo)
+        vo["suggested"] = vo["gender"] == "male" and vo["fit"] >= 5
+    avatars.sort(key=lambda x: (-x["fit"], x["premium"], x["name"].lower()))
+    voices.sort(key=lambda x: (-x["fit"], x["language"].lower(), x["name"].lower()))
+    _choices_cache.update(data=(avatars, voices), at=db.now())
     return avatars, voices
 
 

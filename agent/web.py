@@ -469,9 +469,9 @@ async def video_reject(vid: int):
 
 
 @app.get("/videos/setup", response_class=HTMLResponse)
-async def video_setup(request: Request):
+async def video_setup(request: Request, refresh: str = ""):
     try:
-        avatars, voices = await video.heygen_choices()
+        avatars, voices = await video.heygen_choices(force=bool(refresh))
         err = ""
     except Exception as e:
         avatars, voices, err = [], [], str(e)
