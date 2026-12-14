@@ -270,6 +270,14 @@ def latest_inbound_id(phone: str) -> int | None:
     return row["m"] if row else None
 
 
+def latest_inbound_text(phone: str, n: int = 3) -> str:
+    """The customer's last few messages joined, to see what they asked for in the current burst."""
+    with connect() as c:
+        rows = c.execute("SELECT body FROM messages WHERE phone=? AND direction='in' ORDER BY id DESC LIMIT ?",
+                         (phone, n)).fetchall()
+    return "\n".join(r["body"] or "" for r in reversed(rows))
+
+
 def start_of_day_utc() -> str:
     local = datetime.now(config.TZ).replace(hour=0, minute=0, second=0, microsecond=0)
     return iso(local.astimezone(timezone.utc))
