@@ -57,11 +57,11 @@ def test_agent_looks_up_answers_all_and_asks_saurabh(monkeypatch, claude):
                     "language": "hinglish", "intent": "price", "lead_score": 75, "lead_reason": "asked price and qty",
                     "needs_human": False, "customer_name": "Ravi", "summary": "Pune pack maker, nickel strip"})],
     )
-    run(replies.handle_inbound(whatsapp.parse(payload("nickel strip 0.15 rate? Pune delivery kitne din?", "w1"))[0]))
+    run(replies.handle_inbound(whatsapp.parse(payload("nickel strip 0.15 rate? Pune delivery kitne din? photo bhejo", "w1"))[0]))
 
-    assert sent[:2] == ["Ji, 0.15mm nickel strip available hai, Rs 120 list price (GST extra).",
-                        "Pune delivery time main team se confirm karke batata hoon. Kitna kg chahiye?"]
-    assert sent[2].startswith("FILE strip.jpg")
+    assert sent[0] == ("Ji, 0.15mm nickel strip available hai, Rs 120 list price (GST extra).\n\n"
+                       "Pune delivery time main team se confirm karke batata hoon. Kitna kg chahiye?")  # one message
+    assert sent[1].startswith("FILE strip.jpg") and len(sent) == 2
     # tool results went back to Claude
     first_results = json.dumps(fake.requests[1]["messages"][-1]["content"])
     assert "Nickel Strip 0.15mm" in first_results and "Rs 120" in first_results
@@ -113,7 +113,7 @@ def test_price_line_removed_rest_kept(monkeypatch, claude):
                        "language": "english", "intent": "price", "lead_score": 50, "lead_reason": "",
                        "needs_human": False, "customer_name": "", "summary": ""})])
     run(replies.handle_inbound(whatsapp.parse(payload("nickel strip price", "w2"))[0]))
-    assert sent == ["Yes we have it.", "Which width do you need?", replies.PRICE_CONFIRM_LINE]
+    assert sent == ["Yes we have it.\n\nWhich width do you need?\n\n" + replies.PRICE_CONFIRM_LINE]
     with db.connect() as c:
         assert c.execute("SELECT COUNT(*) FROM questions").fetchone()[0] == 1
 
@@ -168,11 +168,11 @@ def test_reply_cap_counts_replies_not_bubbles_and_spares_test_numbers(monkeypatc
     db.set_setting("audience", "everyone")
     db.set_setting("allowlist", [])
     run(replies.handle_inbound(whatsapp.parse(payload("hello", "c1", sender="919999900002"))[0]))
-    assert sent == ["Hi!", "How can I help?"]          # two bubbles = one reply, both sent
+    assert sent == ["Hi!\n\nHow can I help?"]        # parts joined into one message
     assert db.replies_today("919999900002") == 1
     db.set_setting("allowlist", ["919999900001"])
     run(replies.handle_inbound(whatsapp.parse(payload("hello", "c2"))[0]))
-    assert len(sent) == 4                               # test number not limited
+    assert len(sent) == 2                               # test number not limited
 
 
 def test_empty_reply_sends_nothing_and_alerts(monkeypatch, claude):
@@ -322,3 +322,13 @@ def test_webhook_check_finds_accounts_when_token_lists_none(monkeypatch):
     monkeypatch.setattr(whatsapp.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     r = asyncio.run(whatsapp.check_and_fix("https://agent.example/webhook/whatsapp", fix=True))
     assert posted == ["/v26.0/W9/subscribed_apps"] and r["ok"] and r["fixed"]
+
+
+def test_files_only_when_customer_asks(monkeypatch, claude):
+    sent = setup_send(monkeypatch)
+    db.set_setting("audience", "everyone")
+    claude([("reply", {"messages": ["Haan ji, available hai."], "language": "hinglish", "intent": "product_info",
+                       "lead_score": 30, "lead_reason": "", "needs_human": False, "customer_name": "", "summary": ""})])
+    assert replies.asked_for_file("photo bhejo") and not replies.asked_for_file("nickel ke product batao")
+    run(replies.handle_inbound(whatsapp.parse(payload("nickel ke product batao", "f1"))[0]))
+    assert sent == ["Haan ji, available hai."]

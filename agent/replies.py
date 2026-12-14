@@ -7,7 +7,7 @@ import logging
 from . import brain, core, db, guard, tools, whatsapp
 
 log = logging.getLogger("agent.replies")
-DEBOUNCE_SECONDS = 6.0
+DEBOUNCE_SECONDS = 8.0  # wait for a burst of messages, then answer them all in one reply
 BUBBLE_GAP_SECONDS = 1.5
 PRICE_CONFIRM_LINE = "I'll confirm the exact rate with the team and share it shortly. How much quantity do you need?"
 SAFE_PRICE_REPLY = PRICE_CONFIRM_LINE  # kept for older imports
@@ -41,6 +41,15 @@ async def handle_inbound(msg: whatsapp.Inbound) -> None:
     if db.latest_inbound_id(phone) != mid:
         return  # a newer message arrived; that one will answer everything
     await respond(phone)
+
+
+FILE_WORDS = ("photo", "pic", "image", "tasveer", "foto", "datasheet", "data sheet", "pdf", "file", "catalog",
+              "catalogue", "brochure", "spec sheet", "video", "फोटो", "तस्वीर")
+
+
+def asked_for_file(text: str) -> bool:
+    t = (text or "").lower()
+    return any(w in t for w in FILE_WORDS)
 
 
 def strip_unverified_prices(bubbles: list[str]) -> tuple[list[str], list[str]]:
@@ -110,10 +119,16 @@ async def respond(phone: str) -> None:
                                   "which is not in Zoho. What rate should we give?", result["reply"][:400])
         db.notify("alert", f"{who}: removed unverified price {', '.join(removed)} from the reply.", f"/chats/{phone}")
 
+    # Saurabh wants exactly one message per reply: join anything the model split.
+    bubbles = [b.strip() for b in bubbles if b and b.strip()]
+    if len(bubbles) > 1:
+        bubbles = ["\n\n".join(bubbles)]
     allowed, reason = guard.can_send(phone)
     ids = [db.add_message(phone, "out", b, "pending", "agent", meta={**meta, "hold_reason": reason, "part": n})
            for n, b in enumerate(bubbles)]
-    files = result.get("attachments") or []
+    files = (result.get("attachments") or [])[:1]  # at most one photo or file, only when asked for
+    if files and not asked_for_file(db.latest_inbound_text(phone)):
+        files = []
     if not allowed:
         db.log("guard", f"Reply to {phone} not sent: {reason}")
         db.notify("approval", f"Reply to {who} not sent ({reason}). Send it by hand if you want.", f"/chats/{phone}#m{ids[0]}")
