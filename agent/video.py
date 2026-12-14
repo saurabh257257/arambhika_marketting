@@ -295,7 +295,7 @@ async def _start_render(vid: int, v, s: dict, resolution: str) -> str:
     eng = _engine(s["heygen_avatar_id"], s.get("heygen_engine") or "avatar_iii")
     if eng:
         body["engine"] = eng
-    headers = {**_heygen_headers(), "Idempotency-Key": f"arambhika-{vid}-{resolution}-{v['updated_at']}"}
+    headers = {**_heygen_headers(), "Idempotency-Key": idempotency_key(vid, resolution, v["updated_at"])}
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.post(f"{HEYGEN}/v3/videos", json=body, headers=headers)
         if r.status_code == 400 and eng and "engine" in _err_text(r).lower():
@@ -310,6 +310,13 @@ async def _start_render(vid: int, v, s: dict, resolution: str) -> str:
     update(vid, status="rendering", heygen_id=data["video_id"], error="")
     db.log("video", f"HeyGen started '{v['title']}' ({resolution}, {(body.get('engine') or {}).get('type', 'HeyGen default engine')})")
     return ""
+
+
+def idempotency_key(vid: int, resolution: str, stamp: str) -> str:
+    """A key HeyGen accepts (1-255 chars of A-Z a-z 0-9 _ - : .). Changes when the script is saved again, so a
+    retry after an edit makes a new video, while a double click does not make two."""
+    raw = f"arambhika-{vid}-{resolution}-{stamp}"
+    return re.sub(r"[^A-Za-z0-9_\-:.]", "", raw)[:200]
 
 
 async def _video_info(heygen_id: str) -> dict:
