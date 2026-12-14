@@ -1,0 +1,39 @@
+{% extends "base.html" %}{% block title %}{{ p.name }} · Arambhika{% endblock %}{% block body %}
+<p><a href="/kb/products">← All products</a></p>
+<section class="card hero">
+  <div class="pic">{% if picture %}<img src="{{ picture }}" alt="{{ p.name }}" onerror="this.replaceWith('No picture')">{% else %}No picture{% endif %}</div>
+  <div>
+    <h1 style="margin-top:0">{{ p.name }}</h1>
+    <p>{% if p.category %}<span class="tag">{{ p.category }}</span>{% endif %}
+      {% if p.min_rate %} <b class="price">₹{{ '%g' % p.min_rate }}{% if p.max_rate and p.max_rate != p.min_rate %}-{{ '%g' % p.max_rate }}{% endif %}</b>{% endif %}
+      {% if p.stock is not none %} · stock {{ '%g' % p.stock }}{% endif %}</p>
+    {% if p.description %}<p class="muted">{{ p.description }}</p>{% endif %}
+    {% if p.url %}<p><a href="{{ settings.store_product_url }}{{ p.url }}" target="_blank" rel="noopener">Open on arambhika.com</a></p>{% endif %}
+    <p class="muted small">Name, price, stock and picture come from Zoho and update by themselves.</p>
+  </div>
+</section>
+
+<form method="post" action="/kb/products/{{ p.id }}/notes" class="card">
+  <h2>Notes for the agent</h2>
+  <p class="muted small">Anything a customer may ask: specs, uses, minimum order, delivery time. The agent uses this when the customer asks about this product.</p>
+  <textarea name="notes" rows="5" placeholder="e.g. Pure nickel plated steel, 0.30 mm thick. Good for 18650 packs. Minimum order 1 kg.">{{ notes }}</textarea>
+  <button class="primary">Save notes</button>
+</form>
+
+<section class="card" id="files">
+  <h2>Pictures and files</h2>
+  <p class="muted small">Add pictures, datasheets or videos. Give each a short name so the agent can pick the right one, e.g. "Datasheet" or "Size chart".</p>
+  <ul class="files">
+  {% for f in files %}<li>
+    <a class="thumb" href="/kb/files/{{ f.id }}" target="_blank">{% if f.mime.startswith('image/') %}<img src="/kb/files/{{ f.id }}" alt="" loading="lazy">{% else %}{{ kind_of(f.mime) }}{% endif %}</a>
+    <form method="post" action="/kb/files/{{ f.id }}/label" class="row"><input name="label" value="{{ f.label }}" aria-label="File name"><button class="small">Save</button>
+      <button formaction="/kb/files/{{ f.id }}/delete" class="small" onclick="return confirm('Delete this file?')">Delete</button></form>
+  </li>{% else %}<li class="muted">No files yet.</li>{% endfor %}
+  </ul>
+  <form method="post" action="/kb/products/{{ p.id }}/files" enctype="multipart/form-data" style="margin-top:12px">
+    <label>Choose a file <input type="file" name="file" accept="image/*,.pdf,.mp4,.mov,.doc,.docx,.xls,.xlsx" required></label>
+    <label>Short name <input name="label" placeholder="e.g. Datasheet, Photo with size, Packing"></label>
+    <button class="primary">+ Add file</button>
+  </form>
+</section>
+{% endblock %}

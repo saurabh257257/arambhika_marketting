@@ -133,7 +133,7 @@ def test_dashboard_login_flow(monkeypatch):
         assert r.status_code == 400
         r = client.post("/setup", data={"code": "GOOD", "password": "abcdefghij", "password2": "abcdefghij"})
         assert r.status_code == 200 and "Welcome" in r.text
-        for page in ["/", "/chats", "/approvals", "/leads", "/kb", "/products", "/videos", "/videos/setup", "/youtube", "/activity", "/settings", "/keys"]:
+        for page in ["/", "/alerts", "/chats", "/approvals", "/leads", "/kb", "/products", "/kb/products", "/videos", "/videos/setup", "/youtube", "/activity", "/settings", "/keys"]:
             assert client.get(page).status_code == 200, page
         client.post("/logout")
         client.cookies.clear()

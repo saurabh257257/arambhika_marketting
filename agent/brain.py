@@ -78,7 +78,9 @@ def relevant_products(text: str, limit: int = 25) -> list[dict[str, Any]]:
 
 
 def product_lines(products: list[dict[str, Any]]) -> str:
+    from . import library
     base = db.get_setting("store_product_url")
+    extra = library.extras([str(p["id"]) for p in products if p.get("id")])
     lines = []
     for p in products:
         lo, hi, st = _num(p.get("min_rate")), _num(p.get("max_rate")), _num(p.get("stock"))
@@ -88,6 +90,12 @@ def product_lines(products: list[dict[str, Any]]) -> str:
         stock = f" | stock {st:g}" if st is not None else ""
         link = f" | {base}{p['url']}" if p.get("url") else ""
         lines.append(f"- {p['name']} [{p['category']}]{price}{stock}{link}")
+        x = extra.get(str(p.get("id")), {})
+        if x.get("notes"):
+            lines.append(f"  Notes from Arambhika: {x['notes'][:600]}")
+        if x.get("files"):
+            lines.append("  Files we can share: " + "; ".join(
+                f"[file {f['id']}] {f['label']} ({library.kind_of(f['mime'])})" for f in x["files"][:10]))
     return "\n".join(lines) or "(no matching products found)"
 
 

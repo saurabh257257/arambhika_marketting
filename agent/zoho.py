@@ -67,14 +67,15 @@ async def sync_products() -> int:
                     seen.add(pid)
                     desc = p.get("product_short_description") or p.get("product_description") or p.get("description") or ""
                     c.execute(
-                        "INSERT INTO products(id,name,category,url,min_rate,max_rate,stock,status,description,updated_at) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, "
+                        "INSERT INTO products(id,name,category,url,min_rate,max_rate,stock,status,description,updated_at,"
+                        "image_doc_id,image_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                        "name=excluded.name, image_doc_id=excluded.image_doc_id, image_name=excluded.image_name, "
                         "category=excluded.category, url=excluded.url, min_rate=excluded.min_rate, "
                         "max_rate=excluded.max_rate, stock=excluded.stock, status=excluded.status, "
                         "description=excluded.description, updated_at=excluded.updated_at",
                         (pid, p.get("name", ""), p.get("category_name", ""), p.get("url", ""),
                          _num(p.get("min_rate")), _num(p.get("max_rate")), _num(p.get("overall_stock")), p.get("status", ""),
-                         _strip_html(desc)[:800], db.iso()),
+                         _strip_html(desc)[:800], db.iso(), *_image(p)),
                     )
             total += len(rows)
             if not data.get("page_context", {}).get("has_more_page"):
@@ -86,6 +87,16 @@ async def sync_products() -> int:
             c.execute(f"DELETE FROM products WHERE id NOT IN ({marks})", tuple(seen))
     db.log("products", f"Synced {total} products from Zoho Commerce")
     return total
+
+
+def _image(p: dict) -> tuple[str, str]:
+    """Main picture of a product: (document id, file name) as Zoho Commerce stores it."""
+    doc, name = str(p.get("document_id") or ""), p.get("document_name") or ""
+    if not doc:
+        docs = sorted(p.get("documents") or [], key=lambda d: d.get("attachment_order") or 99)
+        if docs:
+            doc, name = str(docs[0].get("document_id") or ""), docs[0].get("file_name") or ""
+    return doc, name
 
 
 def _num(v):

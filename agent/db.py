@@ -135,6 +135,8 @@ def init() -> None:
                     "INSERT INTO kb(kind,title,body,updated_at) VALUES(?,?,?,?)",
                     (kind, title, body, iso()),
                 )
+    from . import library  # product notes and files (late import: library uses db)
+    library.init()
 
 
 STARTER_KB = [

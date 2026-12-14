@@ -10,12 +10,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import BackgroundTasks, FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi import BackgroundTasks, FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse,
+                               Response)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import auth, brain, config, db, guard, replies, video, whatsapp, youtube, zoho
+from . import auth, brain, config, db, guard, library, replies, video, whatsapp, youtube, zoho
 
 log = logging.getLogger("agent")
 HERE = Path(__file__).parent
@@ -119,8 +120,9 @@ def render(request: Request, name: str, **ctx) -> HTMLResponse:
 
 def back(url: str, msg: str = "") -> RedirectResponse:
     from urllib.parse import quote
+    url, hash_, frag = url.partition("#")
     sep = "&" if "?" in url else "?"
-    return RedirectResponse(f"{url}{sep}msg={quote(msg)}" if msg else url, status_code=303)
+    return RedirectResponse((f"{url}{sep}msg={quote(msg)}" if msg else url) + hash_ + frag, status_code=303)
 
 
 def _spawn(coro) -> None:
@@ -222,7 +224,13 @@ async def wa_receive(request: Request):
 
 # ---------------- dashboard ----------------
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/")
+async def home(request: Request):
+    qs = request.url.query
+    return RedirectResponse(f"/chats?{qs}" if qs else "/chats", status_code=303)
+
+
+@app.get("/alerts", response_class=HTMLResponse)
 async def overview(request: Request):
     since = db.start_of_day_utc()
     with db.connect() as c:
@@ -245,7 +253,7 @@ async def overview(request: Request):
 async def notifications_seen():
     with db.connect() as c:
         c.execute("UPDATE notifications SET seen=1 WHERE seen=0")
-    return back("/")
+    return back("/alerts")
 
 
 @app.get("/api/notify")
@@ -263,7 +271,7 @@ async def kill_switch(on: str = Form(...)):
     value = on == "1"
     db.set_setting("kill_switch", value)
     db.log("system", f"Kill switch {'ON: automatic sending stopped' if value else 'OFF'}")
-    return back("/", "Kill switch is ON. Nothing will be sent automatically." if value else "Kill switch is off.")
+    return back("/alerts", "Kill switch is ON. Nothing will be sent automatically." if value else "Kill switch is off.")
 
 
 # ----- chats -----
@@ -369,7 +377,7 @@ async def kb(request: Request):
 
 
 @app.post("/kb/save")
-async def kb_save(id: int = Form(0), kind: str = Form(...), title: str = Form(...), body: str = Form(...),
+async def kb_save(id: int = Form(0), kind: str = Form("faq"), title: str = Form(...), body: str = Form(...),
                   active: str = Form("1")):
     with db.connect() as c:
         if id:
@@ -400,24 +408,94 @@ async def kb_test(request: Request, question: str = Form(...)):
     return render(request, "kb.html", rows=rows, test={"q": question, "r": result})
 
 
-# ----- products -----
+# ----- products (inside the knowledge base) -----
 
-@app.get("/products", response_class=HTMLResponse)
-async def products(request: Request, q: str = ""):
+@app.get("/products")
+async def products_old(q: str = ""):
+    from urllib.parse import quote
+    return RedirectResponse(f"/kb/products?q={quote(q)}" if q else "/kb/products", status_code=303)
+
+
+@app.get("/kb/products", response_class=HTMLResponse)
+async def products(request: Request, q: str = "", cat: str = ""):
     with db.connect() as c:
-        rows = c.execute("SELECT * FROM products WHERE name LIKE ? OR category LIKE ? ORDER BY category, name LIMIT 500",
-                         (f"%{q}%", f"%{q}%")).fetchall()
+        rows = [dict(r) for r in c.execute(
+            "SELECT * FROM products WHERE (name LIKE ? OR category LIKE ?) AND (?='' OR category=?) "
+            "ORDER BY category, name LIMIT 500", (f"%{q}%", f"%{q}%", cat, cat))]
         total = c.execute("SELECT COUNT(*) FROM products").fetchone()[0]
-    return render(request, "products.html", rows=rows, q=q, total=total)
+        cats = [r[0] for r in c.execute("SELECT DISTINCT category FROM products WHERE category!='' ORDER BY category")]
+    extra = library.extras([r["id"] for r in rows])
+    for r in rows:
+        x = extra.get(r["id"], {"notes": "", "files": []})
+        r["picture"] = library.picture_url(r, x["files"])
+        r["n_files"], r["has_notes"] = len(x["files"]), bool(x["notes"])
+    return render(request, "products.html", rows=rows, q=q, cat=cat, cats=cats, total=total)
+
+
+@app.get("/kb/products/{pid}", response_class=HTMLResponse)
+async def product_page(request: Request, pid: str):
+    with db.connect() as c:
+        p = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone()
+    if not p:
+        return back("/kb/products", "Product not found. It may have been removed in Zoho.")
+    files = library.list_files(pid)
+    return render(request, "product.html", p=p, files=files, notes=library.get_notes(pid),
+                  picture=library.picture_url(p, files), kind_of=library.kind_of)
+
+
+@app.post("/kb/products/{pid}/notes")
+async def product_notes(pid: str, notes: str = Form("")):
+    library.save_notes(pid, notes)
+    db.log("kb", f"Product notes saved for {pid}")
+    return back(f"/kb/products/{pid}", "Saved")
+
+
+@app.post("/kb/products/{pid}/files")
+async def product_upload(pid: str, file: UploadFile = File(...), label: str = Form("")):
+    try:
+        library.check_name(file.filename or "")
+        data = await file.read(library.MAX_BYTES + 1)
+        library.add_file(pid, file.filename or "file", data, label)
+    except ValueError as e:
+        return back(f"/kb/products/{pid}#files", f"Not added: {e}")
+    db.log("kb", f"File added to product {pid}: {file.filename}")
+    return back(f"/kb/products/{pid}#files", "File added")
+
+
+@app.post("/kb/files/{fid}/label")
+async def product_file_label(fid: int, label: str = Form("")):
+    f = library.get_file(fid)
+    if not f:
+        return back("/kb/products", "File not found")
+    library.update_label(fid, label)
+    return back(f"/kb/products/{f['product_id']}#files", "Saved")
+
+
+@app.post("/kb/files/{fid}/delete")
+async def product_file_delete(fid: int):
+    f = library.delete_file(fid)
+    if not f:
+        return back("/kb/products", "File not found")
+    db.log("kb", f"File deleted from product {f['product_id']}: {f['original_name']}")
+    return back(f"/kb/products/{f['product_id']}#files", "File deleted")
+
+
+@app.get("/kb/files/{fid}")
+async def product_file(fid: int):
+    f = library.get_file(fid)
+    if not f or not library.file_path(f).exists():
+        return PlainTextResponse("not found", status_code=404)
+    return FileResponse(library.file_path(f), media_type=f["mime"], filename=f["original_name"],
+                        content_disposition_type="inline")
 
 
 @app.post("/products/sync")
 async def products_sync():
     try:
         n = await zoho.sync_products()
-        return back("/products", f"Synced {n} products from Zoho")
+        return back("/kb/products", f"Synced {n} products from Zoho")
     except Exception as e:
-        return back("/products", f"Sync failed: {e}")
+        return back("/kb/products", f"Sync failed: {e}")
 
 
 # ----- videos -----
@@ -500,6 +578,10 @@ async def video_setup_save(heygen_avatar_id: str = Form(""), heygen_voice_id: st
 async def youtube_page(request: Request, v: str = ""):
     with db.connect() as c:
         rows = c.execute("SELECT * FROM videos WHERE youtube_id!='' ORDER BY id DESC LIMIT 30").fetchall()
+        working = c.execute("SELECT * FROM videos WHERE status IN ('script_ready','rendering','ready','uploading') "
+                            "ORDER BY id").fetchall()
+        dropped = c.execute("SELECT * FROM videos WHERE status IN ('failed','rejected') ORDER BY id DESC LIMIT 20").fetchall()
+        today_done = c.execute("SELECT 1 FROM videos WHERE day=?", (datetime.now(config.TZ).date().isoformat(),)).fetchone()
     comments, err = [], ""
     if v:
         try:
@@ -507,7 +589,36 @@ async def youtube_page(request: Request, v: str = ""):
         except Exception as e:
             err = str(e)
     return render(request, "youtube.html", rows=rows, comments=comments, current=v, err=err,
+                  working=working, dropped=dropped, schedule=upcoming_scripts(bool(today_done)),
+                  status_words=VIDEO_STATUS,
                   draft_for=request.query_params.get("cid", ""), draft=request.query_params.get("draft", ""))
+
+
+VIDEO_STATUS = {"script_ready": "Script waiting for your OK", "rendering": "HeyGen is making the video",
+                "ready": "Video waiting for your OK", "uploading": "Uploading to YouTube", "published": "Posted",
+                "failed": "Failed", "rejected": "Rejected"}
+
+
+def upcoming_scripts(today_done: bool, days: int = 5) -> list[str]:
+    """When the next daily scripts will be written (India time), as readable labels."""
+    s = db.all_settings()
+    if not s["video_daily"]:
+        return []
+    from datetime import timedelta
+    now = datetime.now(config.TZ)
+    hh, mm = (int(x) for x in s["video_time"].split(":"))
+    first = now.date() + timedelta(days=1 if today_done else 0)
+    out = []
+    for i in range(days):
+        d = first + timedelta(days=i)
+        when = datetime(d.year, d.month, d.day, hh, mm, tzinfo=config.TZ)
+        if d == now.date():
+            out.append("Today, any minute now" if when <= now else f"Today {when:%H:%M}")
+        elif d == now.date() + timedelta(days=1):
+            out.append(f"Tomorrow {when:%H:%M}")
+        else:
+            out.append(f"{when:%a %d %b %H:%M}")
+    return out
 
 
 @app.post("/youtube/stats")

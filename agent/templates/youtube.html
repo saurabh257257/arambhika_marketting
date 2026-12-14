@@ -1,13 +1,39 @@
-{% extends "base.html" %}{% block body %}
-<div class="row between"><h2>YouTube @Arambhika-Noida</h2><form method="post" action="/youtube/stats"><button>Refresh stats</button></form></div>
+{% extends "base.html" %}{% block title %}YouTube · Arambhika{% endblock %}{% block body %}
+<div class="row between"><h1>YouTube <span>@Arambhika-Noida</span></h1>
+  <form method="post" action="/youtube/stats"><button class="small">Refresh views</button></form></div>
 {% if err %}<p class="error">{{ err }}</p>{% endif %}
-<table><thead><tr><th>Video</th><th>Views</th><th>Likes</th><th>Comments</th><th></th></tr></thead><tbody>
-{% for v in rows %}{% set st = v.stats|fromjson %}<tr class="{{ 'hot' if v.youtube_id == current }}">
-<td><a href="https://youtube.com/shorts/{{ v.youtube_id }}" target="_blank" rel="noopener">{{ v.title }}</a><br><span class="muted small">{{ v.day }}</span></td>
-<td>{{ st.viewCount or 0 }}</td><td>{{ st.likeCount or 0 }}</td><td>{{ st.commentCount or 0 }}</td><td><a href="/youtube?v={{ v.youtube_id }}">Comments</a></td></tr>
-{% else %}<tr><td colspan="5" class="muted">No videos posted by the agent yet.</td></tr>{% endfor %}</tbody></table>
+
+<section class="card">
+  <h2>Coming up</h2>
+  <ul class="steps">
+  {% for v in working %}<li><a href="/videos#v{{ v.id }}"><b>{{ v.title or v.product_name or 'New video' }}</b></a><br>
+    <span class="tag {{ 'warn' if v.status in ['script_ready','ready'] }}">{{ status_words[v.status] }}</span>
+    <span class="muted small">{{ v.day }}</span>
+    {% if v.status in ['script_ready','ready'] %} · <a href="/videos#v{{ v.id }}">Check it</a>{% endif %}</li>{% endfor %}
+  {% for when in schedule %}<li><b>{{ when }}</b> <span class="muted">· new script written, waits for your OK</span></li>{% endfor %}
+  {% if not working and not schedule %}<li class="muted">Nothing planned.</li>{% endif %}
+  </ul>
+  <p class="muted small">{% if settings.video_daily %}A new video script every day at {{ settings.video_time }} (India time). Nothing is posted until you approve it{% if settings.video_mode == 'auto' %}, except in Auto mode{% endif %}.{% else %}Daily videos are off. <a href="/videos/setup">Turn them on</a> or <a href="/videos">make one now</a>.{% endif %}</p>
+</section>
+
+<section class="card">
+  <h2>Sent</h2>
+  <ul class="steps">
+  {% for v in rows %}{% set st = v.stats|fromjson %}<li class="{{ 'hot' if v.youtube_id == current }}">
+    <a href="https://youtube.com/shorts/{{ v.youtube_id }}" target="_blank" rel="noopener"><b>{{ v.title }}</b></a>
+    <span class="tag ok">{{ status_words.get(v.status, v.status) }}</span><br>
+    <span class="muted small">{{ v.day }}</span> · {{ st.viewCount or 0 }} views · {{ st.likeCount or 0 }} likes ·
+    <a href="/youtube?v={{ v.youtube_id }}#comments">{{ st.commentCount or 0 }} comments</a></li>
+  {% else %}<li class="muted">No videos posted yet.</li>{% endfor %}
+  </ul>
+</section>
+
+{% if dropped %}<details class="card"><summary><b>Not posted</b> <span class="muted small">({{ dropped|length }})</span></summary>
+  <ul class="steps">{% for v in dropped %}<li><a href="/videos#v{{ v.id }}">{{ v.title or v.product_name or 'Video' }}</a> <span class="tag">{{ status_words[v.status] }}</span> <span class="muted small">{{ v.day }}{% if v.error %} · {{ v.error[:140] }}{% endif %}</span></li>{% endfor %}</ul>
+</details>{% endif %}
+
 {% if current %}
-<h2>Comments</h2>
+<h2 id="comments">Comments</h2>
 <p class="muted small">Replies are only posted when you press Post reply. The agent never comments or subscribes on other channels.</p>
 {% for c in comments %}<div class="card" id="c{{ c.id }}"><b>{{ c.author }}</b> <span class="muted small">{{ c.published[:10] }} · {{ c.replies }} replies</span><p>{{ c.text }}</p>
   {% if draft_for == c.id %}

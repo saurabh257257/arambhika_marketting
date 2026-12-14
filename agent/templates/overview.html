@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% block body %}
+{% extends "base.html" %}{% block title %}Alerts · Arambhika{% endblock %}{% block body %}
 {% if missing %}<div class="card warn"><b>Still to set up:</b> {{ missing|join(', ') }}. <a href="/keys">Open Keys</a></div>{% endif %}
 <section class="stats">
   <div><b>{{ stats.in_today }}</b><span>messages in today</span></div>
@@ -6,7 +6,7 @@
   <div><a href="/approvals"><b>{{ pending }}</b><span>waiting approval</span></a></div>
   <div><a href="/leads"><b>{{ stats.hot }}</b><span>hot leads</span></a></div>
   <div><b>{{ stats.contacts }}</b><span>contacts</span></div>
-  <div><a href="/products"><b>{{ stats.products }}</b><span>products</span></a></div>
+  <div><a href="/kb/products"><b>{{ stats.products }}</b><span>products</span></a></div>
 </section>
 <div class="grid2">
 <section class="card">

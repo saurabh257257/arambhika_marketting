@@ -1,4 +1,12 @@
-{% extends "base.html" %}{% block body %}
+{% extends "base.html" %}{% block title %}Settings · Arambhika{% endblock %}{% block body %}
+<section class="card row between">
+  <div><b>Kill switch</b><br><span class="muted small">{{ 'ON: nothing is sent automatically.' if settings.kill_switch else 'Off: the agent works normally.' }}</span></div>
+  {% if settings.kill_switch %}
+  <form method="post" action="/kill"><input type="hidden" name="on" value="0"><button class="primary">Turn off</button></form>
+  {% else %}
+  <form method="post" action="/kill" onsubmit="return confirm('Stop all automatic sending?')"><input type="hidden" name="on" value="1"><button class="danger">Stop all sending</button></form>
+  {% endif %}
+</section>
 <form method="post" action="/settings" class="card">
   <h2>How the agent replies</h2>
   <p class="muted">The agent replies by itself within seconds. It never quotes a price that is not in Zoho, hands over complaints and unknown questions to you with an alert, and stops for STOP, Take over and the kill switch.</p>
