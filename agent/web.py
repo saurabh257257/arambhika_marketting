@@ -430,6 +430,12 @@ async def chat_redraft(phone: str):
     return back(f"/chats/{phone}", "Drafting a new reply. Refresh in a few seconds.")
 
 
+@app.post("/chats/{phone}/notes")
+async def chat_notes(phone: str, notes: str = Form(""), clear: str = Form("")):
+    db.update_contact(phone, notes="" if clear else notes.strip()[:2000])
+    return back(f"/chats/{phone}", "Cleared what the agent remembers" if clear else "Saved")
+
+
 @app.post("/chats/{phone}/lead")
 async def chat_lead(phone: str, status: str = Form(...)):
     db.update_contact(phone, lead_status=status)
