@@ -1,5 +1,15 @@
 {% extends "base.html" %}{% block title %}Questions · Arambhika{% endblock %}{% block body %}
 <section class="card">
+  <h2>Teach the agent</h2>
+  <p class="muted">Add a question customers ask and the answer you want the agent to give. It is used from the next reply.</p>
+  <form method="post" action="/questions/add" class="stack">
+    <input name="question" placeholder="Question, e.g. Do you deliver to Pune? / Pune delivery kitne din?" required maxlength="200">
+    <textarea name="answer" rows="3" placeholder="Answer, as you would say it to the customer" required></textarea>
+    <div class="row"><button class="primary">Save</button></div>
+  </form>
+</section>
+
+<section class="card">
   <h2>Questions for you</h2>
   <p class="muted">When the agent doesn't know an answer, it asks you here. Your answer goes to the customer and is saved, so next time the agent answers by itself.</p>
   {% for q in open_q %}

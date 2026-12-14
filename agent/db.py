@@ -91,7 +91,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "hot_lead_score": 70,
     "reply_model": "claude-opus-5-5",
     "reply_effort": "low",
-    "store_product_url": "https://www.arambhika.com/products/",
+    "store_product_url": "https://www.arambhika.com/product/",
     "zoho_org_id": "60084267850",
     "zoho_domain": "in",
     "video_daily": False,          # make a script every day at video_time

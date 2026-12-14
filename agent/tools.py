@@ -75,7 +75,6 @@ def _extras(ids: list[str]) -> dict[str, Any]:
 
 
 def product_view(p: dict[str, Any], full: bool = False) -> dict[str, Any]:
-    base = db.get_setting("store_product_url")
     lo, hi, st = _num(p.get("min_rate")), _num(p.get("max_rate")), _num(p.get("stock"))
     out: dict[str, Any] = {"id": p["id"], "name": p["name"], "category": p.get("category") or ""}
     if lo:
@@ -83,7 +82,7 @@ def product_view(p: dict[str, Any], full: bool = False) -> dict[str, Any]:
     if st is not None:
         out["stock"] = st
     if p.get("url"):
-        out["link"] = f"{base}{p['url']}"
+        out["link"] = library.product_link(p)
     if library.zoho_image_url(p):
         out["has_store_picture"] = True
     desc = p.get("description") or ""
@@ -245,6 +244,8 @@ async def suggest_knowledge(inp: dict[str, Any], ctx: Context) -> Any:
 # ---------- questions and suggestions ----------
 
 def init() -> None:
+    if (db.get_setting("store_product_url") or "").rstrip("/") in ("https://www.arambhika.com/products", ""):
+        db.set_setting("store_product_url", "https://www.arambhika.com/product/")  # the site uses /product/<slug>
     with db.connect() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS questions (
             id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, question TEXT NOT NULL, customer_words TEXT DEFAULT '',

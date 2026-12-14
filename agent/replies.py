@@ -7,7 +7,7 @@ import logging
 from . import brain, core, db, guard, tools, whatsapp
 
 log = logging.getLogger("agent.replies")
-DEBOUNCE_SECONDS = 8.0  # wait for a burst of messages, then answer them all in one reply
+DEBOUNCE_SECONDS = 6.0  # wait for a burst of messages, then answer them all in one reply
 BUBBLE_GAP_SECONDS = 1.5
 PRICE_CONFIRM_LINE = "I'll confirm the exact rate with the team and share it shortly. How much quantity do you need?"
 SAFE_PRICE_REPLY = PRICE_CONFIRM_LINE  # kept for older imports
@@ -41,6 +41,29 @@ async def handle_inbound(msg: whatsapp.Inbound) -> None:
     if db.latest_inbound_id(phone) != mid:
         return  # a newer message arrived; that one will answer everything
     await respond(phone)
+
+
+import re as _re
+
+_MD_LINK = _re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+
+
+def whatsapp_format(text: str) -> str:
+    """Turn Markdown-ish model text into clean WhatsApp text: *bold*, • bullets, bare links on their own line."""
+    t = (text or "").replace("\r", "")
+    t = _MD_LINK.sub(lambda m: f"{m.group(1)}:\n{m.group(2)}", t)       # [name](url) -> name:\nurl
+    t = _re.sub(r"<(https?://[^>\s]+)>", r"\1", t)                     # <url> -> url
+    t = _re.sub(r"\*\*(.+?)\*\*", r"*\1*", t)                              # **bold** -> *bold*
+    t = _re.sub(r"__(.+?)__", r"*\1*", t)
+    t = _re.sub(r"(?m)^\s{0,3}#{1,6}\s*(.+)$", r"*\1*", t)               # headings -> bold line
+    t = _re.sub(r"(?m)^\s*[-*•]\s+", "• ", t)                           # bullets
+    t = _re.sub(r"(?m)^\s*\d+[.)]\s+", "• ", t)                          # numbered lists
+    t = _re.sub(r"(?m)^\|.*\|\s*$", lambda m: m.group(0).strip("| ").replace(" | ", " - "), t)  # table rows
+    t = _re.sub(r"(?m)^[-: |]{3,}$\n?", "", t)                            # table separators
+    t = _re.sub(r"\*{2,}", "*", t)
+    t = _re.sub(r"[ \t]+\n", "\n", t)
+    t = _re.sub(r"\n{3,}", "\n\n", t)
+    return t.strip()
 
 
 FILE_WORDS = ("photo", "pic", "image", "tasveer", "foto", "datasheet", "data sheet", "pdf", "file", "catalog",
@@ -123,6 +146,7 @@ async def respond(phone: str) -> None:
     bubbles = [b.strip() for b in bubbles if b and b.strip()]
     if len(bubbles) > 1:
         bubbles = ["\n\n".join(bubbles)]
+    bubbles = [whatsapp_format(b) for b in bubbles]
     allowed, reason = guard.can_send(phone)
     ids = [db.add_message(phone, "out", b, "pending", "agent", meta={**meta, "hold_reason": reason, "part": n})
            for n, b in enumerate(bubbles)]

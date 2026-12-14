@@ -112,7 +112,9 @@ async def mark_read(wa_id: str) -> None:
         async with httpx.AsyncClient(timeout=10) as client:
             await client.post(
                 f"https://graph.facebook.com/{GRAPH_VERSION}/{number_id}/messages",
-                json={"messaging_product": "whatsapp", "status": "read", "message_id": wa_id},
+                # blue ticks + "typing..." for the customer while the agent writes the reply
+                json={"messaging_product": "whatsapp", "status": "read", "message_id": wa_id,
+                      "typing_indicator": {"type": "text"}},
                 headers={"Authorization": f"Bearer {token}"},
             )
     except Exception:

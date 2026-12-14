@@ -44,7 +44,7 @@ def test_product_notes_and_files():
         login(client)
         add_product()
         page = client.get("/kb/products").text
-        assert "Nickel Strip 8x0.30" in page and "/product-images/NPT4%20Image.jpeg/4027/400x400" in page
+        assert "Nickel Strip 8x0.30" in page and "https://www.arambhika.com/zimg/4027/NPT4%20Image.jpeg" in page
         client.post("/kb/products/p1/notes", data={"notes": "Minimum order 1 kg"})
         r = client.post("/kb/products/p1/files", data={"label": "Datasheet"},
                         files={"file": ("spec.pdf", b"%PDF-1.4 test", "application/pdf")})

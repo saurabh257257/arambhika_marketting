@@ -118,11 +118,18 @@ def check_budget() -> None:
 _fallback_ok = True
 
 
+_clients: dict[str, anthropic.AsyncAnthropic] = {}
+
+
 def _client() -> anthropic.AsyncAnthropic:
+    """One shared client per key, so calls reuse the open connection instead of a new TLS handshake each time."""
     key = config.get("ANTHROPIC_API_KEY")
     if not key:
         raise RuntimeError("Claude API key not set (Keys page)")
-    return anthropic.AsyncAnthropic(api_key=key)
+    if key not in _clients:
+        _clients.clear()
+        _clients[key] = anthropic.AsyncAnthropic(api_key=key)
+    return _clients[key]
 
 
 async def _create(params: dict[str, Any]) -> Any:

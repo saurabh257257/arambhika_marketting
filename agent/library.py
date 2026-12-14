@@ -62,8 +62,20 @@ def zoho_image_url(p: Any) -> str:
     doc, name = _get(p, "image_doc_id"), _get(p, "image_name")
     if not doc or not name:
         return ""
-    parts = urlsplit(db.get_setting("store_product_url") or "https://www.arambhika.com/")
-    return f"{parts.scheme}://{parts.netloc}/product-images/{quote(name)}/{doc}/400x400"
+    parts = urlsplit(db.get_setting("store_product_url") or "https://www.arambhika.com/product/")
+    # arambhika.com serves Zoho pictures at /zimg/<document id>/<file name> (checked on the live site).
+    return f"{parts.scheme}://{parts.netloc}/zimg/{doc}/{quote(name)}"
+
+
+def product_link(p: Any) -> str:
+    """Clean product page on arambhika.com, e.g. https://www.arambhika.com/product/nickel-strip-plated-1p-8x0-30-mm"""
+    slug = _get(p, "url")
+    if not slug:
+        return ""
+    if slug.startswith("http"):
+        return slug
+    base = db.get_setting("store_product_url") or "https://www.arambhika.com/product/"
+    return base.rstrip("/") + "/" + slug.lstrip("/")
 
 
 def picture_url(p: Any, files: list[dict] | None = None) -> str:

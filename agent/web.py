@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import subprocess
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +15,7 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse,
                                Response)
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
 from . import auth, brain, config, core, db, guard, jobs, tools, library, replies, video, whatsapp, youtube, zoho
@@ -38,6 +40,20 @@ def _local(ts: str | None) -> str:
 
 templates.env.filters["local"] = _local
 templates.env.filters["fromjson"] = lambda s: json.loads(s or "{}")
+
+
+def _wa_html(text: str):
+    """Show a WhatsApp message the way the customer sees it: *bold*, _italic_, clickable links."""
+    import re
+    from markupsafe import Markup, escape
+    t = str(escape(text or ""))
+    t = re.sub(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])", r"<b>\1</b>", t)
+    t = re.sub(r"(?<![\w_])_([^_\n]+)_(?![\w_])", r"<i>\1</i>", t)
+    t = re.sub(r"(https?://[^\s<]+)", r'<a href="\1" target="_blank" rel="noopener">\1</a>', t)
+    return Markup(t)
+
+
+templates.env.filters["wa"] = _wa_html
 
 
 def version() -> str:
@@ -142,6 +158,21 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+
+@app.middleware("http")
+async def timing(request: Request, call_next):
+    """Note slow pages in the Activity log so slowness can be traced from the dashboard."""
+    start = time.perf_counter()
+    response = await call_next(request)
+    took = time.perf_counter() - start
+    path = request.url.path
+    if took > 2 and not path.startswith(("/webhook/", "/static/")) and request.method == "GET":
+        db.log("system", f"Slow page {path}: {took:.1f}s")
+    if path.startswith("/static/"):
+        response.headers["Cache-Control"] = "public, max-age=604800"
+    return response
 
 
 @app.middleware("http")
@@ -894,6 +925,15 @@ async def questions_page(request: Request):
         taught = c.execute("SELECT * FROM kb WHERE active=1 AND source!='' ORDER BY updated_at DESC LIMIT 15").fetchall()
     return render(request, "questions.html", open_q=open_q, done_q=done_q, sugg=sugg, taught=taught,
                   spend=core.month_spend(), by_task=core.spend_by_task())
+
+
+@app.post("/questions/add")
+async def question_add(question: str = Form(...), answer: str = Form(...)):
+    """Saurabh adds a question and its answer by hand; the agent uses it from the next reply."""
+    if not question.strip() or not answer.strip():
+        return back("/questions", "Please fill both the question and the answer")
+    tools.learn(question, answer, "added by Saurabh")
+    return back("/questions", "Saved. The agent will use this from the next reply.")
 
 
 @app.post("/questions/{qid}/answer")

@@ -8,7 +8,7 @@
       {% if p.min_rate %} <b class="price">₹{{ '%g' % p.min_rate }}{% if p.max_rate and p.max_rate != p.min_rate %}-{{ '%g' % p.max_rate }}{% endif %}</b>{% endif %}
       {% if p.stock is not none %} · stock {{ '%g' % p.stock }}{% endif %}</p>
     {% if p.description %}<p class="muted">{{ p.description }}</p>{% endif %}
-    {% if p.url %}<p><a href="{{ settings.store_product_url }}{{ p.url }}" target="_blank" rel="noopener">Open on arambhika.com</a></p>{% endif %}
+    {% if p.url %}<p><a href="{{ settings.store_product_url.rstrip('/') }}/{{ p.url }}" target="_blank" rel="noopener">Open on arambhika.com</a></p>{% endif %}
     <p class="muted small">Name, price, stock and picture come from Zoho and update by themselves.</p>
   </div>
 </section>
