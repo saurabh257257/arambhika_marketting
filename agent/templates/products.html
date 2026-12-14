@@ -1,9 +1,17 @@
-{% extends "base.html" %}{% block body %}
-<div class="row between"><h2>Products ({{ total }})</h2>
-<form method="post" action="/products/sync"><button>Sync from Zoho now</button></form></div>
-<form class="row" method="get"><input name="q" value="{{ q }}" placeholder="Search"><button>Search</button></form>
-<table><thead><tr><th>Name</th><th>Category</th><th>Price</th><th>Stock</th></tr></thead><tbody>
-{% for p in rows %}<tr><td>{% if p.url %}<a href="{{ settings.store_product_url }}{{ p.url }}" target="_blank" rel="noopener">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}</td>
-<td>{{ p.category }}</td><td>{% if p.min_rate %}₹{{ '%g' % p.min_rate }}{% if p.max_rate and p.max_rate != p.min_rate %}-{{ '%g' % p.max_rate }}{% endif %}{% endif %}</td><td>{{ '%g' % p.stock if p.stock is not none else '' }}</td></tr>
-{% else %}<tr><td colspan="4" class="muted">No products yet. Connect Zoho on the Keys page.</td></tr>{% endfor %}
-</tbody></table>{% endblock %}
+{% extends "base.html" %}{% block title %}Products · Arambhika{% endblock %}{% block body %}
+<div class="row between"><h1>Products <span>{{ total }}</span></h1>
+<form method="post" action="/products/sync"><button class="small">Update from Zoho</button></form></div>
+<p class="muted">Tap a product to add notes, pictures or datasheets the agent can share with customers.</p>
+<form class="row" method="get">
+  <input name="q" value="{{ q }}" placeholder="Search products">
+  {% if cats %}<select name="cat" onchange="this.form.submit()"><option value="">All types</option>
+  {% for c in cats %}<option {{ 'selected' if c == cat }}>{{ c }}</option>{% endfor %}</select>{% endif %}
+  <button>Search</button></form>
+<div class="pgrid">
+{% for p in rows %}<a class="pcard" href="/kb/products/{{ p.id }}">
+  <div class="pic">{% if p.picture %}<img src="{{ p.picture }}" alt="" loading="lazy" onerror="this.replaceWith('No picture')">{% else %}No picture{% endif %}</div>
+  <div class="info"><b>{{ p.name }}</b>
+    {% if p.min_rate %}<span class="price">₹{{ '%g' % p.min_rate }}{% if p.max_rate and p.max_rate != p.min_rate %}-{{ '%g' % p.max_rate }}{% endif %}</span>{% endif %}
+    {% if p.n_files %} <span class="tag ok">{{ p.n_files }} file{{ 's' if p.n_files > 1 }}</span>{% endif %}{% if p.has_notes %} <span class="tag ok">notes</span>{% endif %}</div>
+</a>{% else %}<p class="muted">No products yet. Connect Zoho on the Keys page (⚙️).</p>{% endfor %}
+</div>{% endblock %}
