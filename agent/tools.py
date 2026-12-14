@@ -388,7 +388,7 @@ SALES_TOOLS = [T_SEARCH, T_PRODUCT, T_CATS, T_KB, T_PROFILE, T_NOTE, T_ASK, T_FI
 SCRIPT_SCHEMA = _obj({
     "product_id": {"type": "string", "description": "The product the video is about"},
     "title": {"type": "string", "description": "YouTube Shorts title, max 90 characters, ends with #Shorts"},
-    "script": {"type": "string", "description": "What the presenter says, 70-110 words, about 40 seconds"},
+    "script": {"type": "string", "description": "What the presenter says: 50-65 words, under 30 seconds. Never more than 66 words."},
     "description": {"type": "string", "description": "YouTube description, 2-4 lines, includes the product link"},
     "tags": {"type": "array", "items": {"type": "string"}, "description": "8-12 search tags"},
 })

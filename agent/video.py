@@ -15,7 +15,7 @@ from . import brain, config, db, youtube
 log = logging.getLogger("agent.video")
 HEYGEN = "https://api.heygen.com"
 
-SCRIPT_PROMPT = """You write short vertical videos (YouTube Shorts) for Arambhika, a Noida company that makes and \
+SCRIPT_PROMPT = """You write 30-second vertical videos (YouTube Shorts, never longer than 30 seconds: 50-65 spoken words) for Arambhika, a Noida company that makes and \
 supplies lithium-ion battery pack parts (nickel strip, cells, BMS, busbars, holders) for B2B buyers in India. A presenter \
 avatar, an Indian male salesman, speaks the script to camera. Sound like a confident, friendly Indian sales person \
 talking to a battery pack maker: crisp, practical, no hype. Structure: a hook in the first sentence (a problem or \
@@ -56,6 +56,34 @@ def init() -> None:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );""")
+
+
+MAX_SECONDS = 30          # Saurabh: no video longer than 30 seconds
+WORDS_PER_SECOND = 2.3    # Indian English presenter pace, a little slower than reading
+MAX_WORDS = int(MAX_SECONDS * WORDS_PER_SECOND) - 3   # 66 words, leaves room for pauses
+
+
+def word_count(text: str) -> int:
+    return len((text or "").split())
+
+
+def est_seconds(text: str) -> int:
+    return round(word_count(text) / WORDS_PER_SECOND)
+
+
+def shorten(text: str, limit: int = MAX_WORDS) -> str:
+    """Last resort: keep whole sentences up to the word limit, always keeping the last one (the call to action)."""
+    sentences = [x.strip() for x in re.split(r"(?<=[.!?])\s+", text.strip()) if x.strip()]
+    if not sentences:
+        return " ".join(text.split()[:limit])
+    last = sentences[-1]
+    out: list[str] = []
+    for x in sentences[:-1]:
+        if word_count(" ".join(out + [x, last])) > limit:
+            break
+        out.append(x)
+    result = " ".join(out + [last])
+    return result if word_count(result) <= limit else " ".join(result.split()[:limit])
 
 
 def get(vid: int):
@@ -107,6 +135,18 @@ async def make_script(product_id: str | None = None) -> int:
     res = await core.run("video_script", system, [{"role": "user", "content": ask}], tools.VIDEO_TOOLS,
                          effort="medium", max_turns=10)
     data = res.final
+    for _ in range(2):
+        n = word_count(data.get("script", ""))
+        if n <= MAX_WORDS:
+            break
+        # Saurabh's rule: no video longer than 30 seconds. Ask for a shorter version.
+        res = await core.run("video_script", system, [{"role": "user", "content": (
+            f"{ask}\n\nThis draft has {n} words, which runs over 30 seconds. Rewrite it to at most {MAX_WORDS - 5} "
+            f"words, same product and call to action. Draft:\n{json.dumps(data, ensure_ascii=False)}")}],
+            [tools.T_SCRIPT], effort="low", max_turns=2)
+        data = res.final
+    if word_count(data.get("script", "")) > MAX_WORDS:
+        data["script"] = shorten(data["script"])
     with db.connect() as c:
         row = c.execute("SELECT * FROM products WHERE id=?", (data.get("product_id") or product["id"],)).fetchone()
     if row:
@@ -205,6 +245,11 @@ RESOLUTIONS = ["1080p", "720p"]
 
 async def render(vid: int) -> None:
     v = get(vid)
+    if word_count(v["script"]) > MAX_WORDS:
+        err = (f"Script is {word_count(v['script'])} words (about {est_seconds(v['script'])} seconds). "
+               f"The limit is {MAX_WORDS} words (30 seconds). Shorten it and approve again.")
+        update(vid, status="script_ready", error=err)
+        return
     try:
         await ensure_presenter()
     except Exception as e:
@@ -250,7 +295,7 @@ async def _start_render(vid: int, v, s: dict, resolution: str) -> str:
     eng = _engine(s["heygen_avatar_id"], s.get("heygen_engine") or "avatar_iii")
     if eng:
         body["engine"] = eng
-    headers = {**_heygen_headers(), "Idempotency-Key": f"arambhika-{vid}-{resolution}-{v['updated_at']}"}
+    headers = {**_heygen_headers(), "Idempotency-Key": idempotency_key(vid, resolution, v["updated_at"])}
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.post(f"{HEYGEN}/v3/videos", json=body, headers=headers)
         if r.status_code == 400 and eng and "engine" in _err_text(r).lower():
@@ -265,6 +310,13 @@ async def _start_render(vid: int, v, s: dict, resolution: str) -> str:
     update(vid, status="rendering", heygen_id=data["video_id"], error="")
     db.log("video", f"HeyGen started '{v['title']}' ({resolution}, {(body.get('engine') or {}).get('type', 'HeyGen default engine')})")
     return ""
+
+
+def idempotency_key(vid: int, resolution: str, stamp: str) -> str:
+    """A key HeyGen accepts (1-255 chars of A-Z a-z 0-9 _ - : .). Changes when the script is saved again, so a
+    retry after an edit makes a new video, while a double click does not make two."""
+    raw = f"arambhika-{vid}-{resolution}-{stamp}"
+    return re.sub(r"[^A-Za-z0-9_\-:.]", "", raw)[:200]
 
 
 async def _video_info(heygen_id: str) -> dict:

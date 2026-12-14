@@ -250,3 +250,61 @@ def test_same_alert_not_repeated():
         assert c.execute("SELECT COUNT(*) FROM notifications WHERE seen=0").fetchone()[0] == 1
         c.execute("INSERT INTO notifications(ts,level,text) VALUES('x','alert','Fixed WhatsApp delivery')")
     assert d.collapse_duplicate_alerts() == 1
+
+
+def test_30_second_limit(monkeypatch, claude):
+    video.init()
+    with db.connect() as c:
+        c.execute("INSERT INTO products(id,name,category,url,min_rate,status,description,updated_at) "
+                  "VALUES('p1','Nickel Strip','Nickel','nickel-strip',120,'active','Pure nickel',?)", (db.iso(),))
+    long = " ".join(["word"] * 90) + ". WhatsApp us today."
+    short = " ".join(["word"] * 55) + ". WhatsApp us today."
+    base = {"product_id": "p1", "title": "T #Shorts", "description": "D", "tags": ["a"]}
+    claude([("video_script", dict(base, script=long))], [("video_script", dict(base, script=short))])
+    vid = asyncio.run(video.make_script("p1"))
+    assert video.word_count(video.get(vid)["script"]) <= video.MAX_WORDS
+    assert video.get(vid)["script"] == short
+    # a long script edited by hand is not sent to HeyGen
+    video.update(vid, script=long)
+    asyncio.run(video.render(vid))
+    v = video.get(vid)
+    assert v["status"] == "script_ready" and "30 seconds" in v["error"] and not v["heygen_id"]
+    s = video.shorten(long + " Second. Third sentence here.")
+    assert video.word_count(s) <= video.MAX_WORDS and s.endswith("Third sentence here.")
+
+
+def test_failed_video_retries_with_valid_idempotency_key(monkeypatch):
+    import re
+    from fastapi.testclient import TestClient
+    from agent import auth, web
+    video.init()
+    config.set_values({"HEYGEN_API_KEY": "hg"})
+    db.set_setting("heygen_avatar_id", "a_rahul")
+    db.set_setting("heygen_voice_id", "v_prabhat")
+    db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+    title = "21700 H Type Nickel Strip 31mm x 0.15mm | 2P with Holder | Arambhika #Shorts"
+    product = "Nickel Strip Plated 2P(21700) 31x0.15 mm CD 22.5 with holder with slit"
+    with db.connect() as c:
+        c.execute("INSERT INTO videos(day,product_name,title,script,description,tags,status,error,created_at,updated_at) "
+                  "VALUES('2026-12-14',?,?,?,?,'[]','failed',?,?,?)",
+                  (product, title, "Short script for the holder strip.", "Desc",
+                   "HeyGen: Invalid Idempotency-Key header", db.iso(), "2026-12-14T15:30:00+00:00"))
+    keys = []
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/v3/videos":
+            keys.append(request.headers["Idempotency-Key"])
+            assert json.loads(request.content)["title"] == title
+            return httpx.Response(200, json={"data": {"video_id": "hv5", "status": "waiting"}})
+        raise AssertionError(request.url)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(video.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler)))
+    assert re.fullmatch(r"[A-Za-z0-9_\-:.]{1,255}", video.idempotency_key(1, "1080p", "2026-12-14T15:30:00+00:00"))
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        assert "Approve script &amp; make video" in client.get("/youtube").text  # failed video can be retried
+        client.post("/videos/1/script", data={"title": title, "script": "Short script for the holder strip.",
+                                               "description": "Desc", "tags": "", "action": "render"})
+    assert keys and all(re.fullmatch(r"[A-Za-z0-9_\-:.]{1,255}", k) for k in keys)
+    v = video.get(1)
+    assert v["status"] == "rendering" and v["heygen_id"] == "hv5" and v["error"] == ""
