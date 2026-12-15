@@ -102,6 +102,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "heygen_voice_id": "",
     "heygen_engine": "auto",          # auto = cheapest engine the chosen presenter allows
     "video_background": "#0f766e",
+    "video_ad_style": True,           # add logo, product photo, fact tiles and contact bar around the presenter
+    "ad_phone": "93155 45821",        # WhatsApp and call number shown on every video
+    "ad_website": "www.arambhika.com",
     "youtube_privacy": "public",
     "password_hash": "",
     "claude_monthly_budget_usd": 30,   # the agent stops calling Claude when this month's spend reaches it

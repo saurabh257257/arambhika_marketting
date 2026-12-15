@@ -17,7 +17,13 @@
   </form>
   {% elif v.status == 'ready' or (v.status == 'failed' and v.video_url) %}
   <div class="row" style="align-items:flex-start;gap:16px;flex-wrap:wrap">
-    {% if v.video_url %}<video src="{{ v.video_url }}" controls playsinline preload="metadata" style="max-width:240px;width:100%;border-radius:10px;background:#000"></video>{% endif %}
+    <div style="max-width:240px;width:100%">
+    {% if v.ad_status == 'done' %}<video src="/videos/{{ v.id }}/ad.mp4?t={{ v.updated_at|urlencode }}" controls playsinline preload="metadata" style="width:100%;border-radius:10px;background:#000"></video>
+      <p class="muted small">Ad version: logo, product photo, facts and contact details.{% if v.video_url %} <a href="{{ v.video_url }}" target="_blank" rel="noopener">Plain HeyGen video</a>{% endif %}</p>
+    {% elif v.ad_status == 'making' %}<p class="muted">⏳ Adding logo, product photo, facts and contact details. Takes 2 to 4 minutes; refresh to check.</p>
+    {% elif v.video_url %}<video src="{{ v.video_url }}" controls playsinline preload="metadata" style="width:100%;border-radius:10px;background:#000"></video>
+      {% if v.ad_status == 'failed' %}<p class="error small">Ad version failed, this is the plain video: {{ (v.ad_error or '')[:200] }}</p>{% endif %}{% endif %}
+    </div>
     <form method="post" action="/videos/{{ v.id }}/details" style="flex:1;min-width:260px">
       <label>Title <input name="title" value="{{ v.title }}" maxlength="100"></label>
       <label>Description <textarea name="description" rows="4">{{ v.description }}</textarea></label>
@@ -27,7 +33,10 @@
       <details><summary class="small">Script</summary><p class="small">{{ v.script }}</p></details>
     </form>
   </div>
-  <div class="row"><form method="post" action="/videos/{{ v.id }}/publish"><button class="primary">Approve &amp; post on YouTube ({{ settings.youtube_privacy }})</button></form>
+  <div class="row">
+    {% if v.ad_status != 'making' %}<form method="post" action="/videos/{{ v.id }}/publish"><input type="hidden" name="version" value="{{ 'ad' if v.ad_status == 'done' else 'plain' }}"><button class="primary">Approve &amp; post {{ 'ad version ' if v.ad_status == 'done' }}on YouTube ({{ settings.youtube_privacy }})</button></form>{% endif %}
+    {% if v.ad_status == 'done' %}<form method="post" action="/videos/{{ v.id }}/publish"><input type="hidden" name="version" value="plain"><button class="small">Post plain video instead</button></form>{% endif %}
+    {% if v.ad_status != 'making' %}<form method="post" action="/videos/{{ v.id }}/ad"><button class="small">{{ 'Make ad version again' if v.ad_status == 'done' else 'Make ad version (logo, product, contact)' }}</button></form>{% endif %}
     <form method="post" action="/videos/{{ v.id }}/reject"><button class="small">Reject</button></form></div>
   {% elif v.status == 'rendering' %}<p class="muted">⏳ HeyGen is making this video. Usually 3 to 10 minutes; refresh to check.</p>
   {% elif v.status == 'uploading' %}<p class="muted">⏳ Uploading to YouTube.</p>

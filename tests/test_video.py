@@ -9,6 +9,7 @@ from agent import config, db, video, youtube
 def test_video_flow(monkeypatch, claude):
     video.init()
     config.set_values({"HEYGEN_API_KEY": "hg"})
+    db.set_setting("video_ad_style", False)   # plain HeyGen video here; ad version is tested in test_adstyle.py
     db.set_setting("heygen_avatar_id", "av1")
     db.set_setting("heygen_voice_id", "vo1")
     with db.connect() as c:

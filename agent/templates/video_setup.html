@@ -22,7 +22,13 @@
     <option value="avatar_iii" {{ 'selected' if settings.heygen_engine == 'avatar_iii' }}>Only Avatar III (about $0.50 per Short; many presenters can't use it)</option>
     <option value="avatar_iv" {{ 'selected' if settings.heygen_engine == 'avatar_iv' }}>Only Avatar IV (about $2.40 per Short)</option></select>
     <small class="muted">With "Only" chosen, a presenter that can't use that engine is stopped before any money is spent.</small></label>
-  <label>Background colour <input type="color" name="video_background" value="{{ settings.video_background }}"></label>
+  <label>Look of the video <select name="video_ad_style">
+    <option value="1">Ad style: logo, product photo, fact tiles, WhatsApp number and website around the presenter</option>
+    <option value="0" {{ 'selected' if not settings.video_ad_style }}>Plain: only the presenter, as HeyGen makes it</option></select>
+    <small class="muted">Ad style is added on this server after HeyGen, no extra HeyGen cost. Prices are never shown.</small></label>
+  <label>WhatsApp / call number on the video <input name="ad_phone" value="{{ settings.ad_phone }}" maxlength="20"></label>
+  <label>Website on the video <input name="ad_website" value="{{ settings.ad_website }}" maxlength="40"></label>
+  <label>Background colour (plain style only) <input type="color" name="video_background" value="{{ settings.video_background }}"></label>
   <button class="primary">Save</button>
 </div>
 
