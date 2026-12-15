@@ -13,7 +13,7 @@ DATA=/var/lib/arambhika
 echo "== packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q python3-venv python3-pip git curl caddy ufw sqlite3
+apt-get install -y -q python3-venv python3-pip git curl caddy ufw sqlite3 ffmpeg
 
 echo "== swap (1 GB)"
 if ! swapon --show | grep -q /swapfile; then

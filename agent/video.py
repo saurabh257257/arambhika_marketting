@@ -5,12 +5,14 @@ import json
 import logging
 import random
 import re
+import shutil
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
 
-from . import brain, config, db, youtube
+from . import adstyle, brain, config, db, youtube
 
 log = logging.getLogger("agent.video")
 HEYGEN = "https://api.heygen.com"
@@ -20,8 +22,10 @@ supplies lithium-ion battery pack parts (nickel strip, cells, BMS, busbars, hold
 avatar, an Indian male salesman, speaks the script to camera. Sound like a confident, friendly Indian sales person \
 talking to a battery pack maker: crisp, practical, no hype. Structure: a hook in the first sentence (a problem or \
 question the buyer has), then the hero product: what it is, who uses it, one or two concrete specs from the data, \
-then one clear call to action (WhatsApp us or visit arambhika.com). Use only facts given below. No prices unless \
-given; no claims about stock or delivery. Spoken style, short sentences, numbers written the way they are said \
+then one clear call to action (WhatsApp or call us, the number is on screen, or visit arambhika.com). Use only facts \
+given below. Never say prices, rates, costs or discounts, even when the data has them; no claims about stock or delivery. \
+The screen shows the product photo and 3-4 size or spec labels next to the presenter, so name the one or two key sizes \
+clearly (for example the width). Spoken style, short sentences, numbers written the way they are said \
 (say "zero point one five millimetre", not "0.15mm"), no emojis, hashtags, brackets or stage directions in the \
 script. Language: {language}. Keep Hindi words in Latin letters so the voice can read them."""
 
@@ -56,6 +60,10 @@ def init() -> None:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );""")
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(videos)")}
+        for col in ("ad_status", "ad_error", "ad_facts"):   # ad version: '' | making | done | failed
+            if col not in cols:
+                c.execute(f"ALTER TABLE videos ADD COLUMN {col} TEXT DEFAULT ''")
 
 
 MAX_SECONDS = 30          # Saurabh: no video longer than 30 seconds
@@ -129,6 +137,16 @@ async def fit_30_seconds(data: dict, system: list | None = None, ask: str = "") 
         data = {**data, **{k: v for k, v in res.final.items() if v}}
     if word_count(data.get("script", "")) > MAX_WORDS:
         data["script"] = shorten(data["script"])
+    return no_prices(data)
+
+
+def no_prices(data: dict) -> dict:
+    """Saurabh's rule: never prices or rates in a video, its title or description."""
+    for k in ("script", "title", "description"):
+        if data.get(k):
+            data[k] = adstyle.strip_prices(data[k])
+    if isinstance(data.get("tags"), list):
+        data["tags"] = [t for t in data["tags"] if not adstyle.has_price(t)]
     return data
 
 
@@ -272,6 +290,9 @@ RESOLUTIONS = ["1080p", "720p"]
 
 async def render(vid: int) -> None:
     v = get(vid)
+    if adstyle.has_price(v["script"]):
+        update(vid, script=adstyle.strip_prices(v["script"]))
+        v = get(vid)
     if word_count(v["script"]) > MAX_WORDS:
         await shorten_waiting(vid)
         return
@@ -343,7 +364,7 @@ async def _start_render(vid: int, v, s: dict, resolution: str) -> str:
         "aspect_ratio": "9:16",
         "resolution": resolution,
         "fit": "cover",
-        "background": {"type": "color", "value": s["video_background"]},
+        "background": {"type": "color", "value": adstyle.PRESENTER_BG if s.get("video_ad_style") else s["video_background"]},
         "caption": {"style": "default"},
         "callback_id": f"arambhika-{vid}",
     }
@@ -393,18 +414,179 @@ async def poll_rendering() -> None:
         status = d.get("status")
         if status == "completed":
             url = d.get("captioned_video_url") or d.get("video_url") or ""
-            update(v["id"], status="ready", video_url=url, thumbnail_url=d.get("thumbnail_url") or "")
+            ad = bool(db.get_setting("video_ad_style"))
+            update(v["id"], status="ready", video_url=url, thumbnail_url=d.get("thumbnail_url") or "",
+                   ad_status="making" if ad else "")
             secs = d.get("duration")
             db.log("video", f"Video ready: {v['title']}" + (f" ({round(secs)} s)" if secs else ""))
-            if db.get_setting("video_mode") == "auto":
-                await publish(v["id"])
+            if ad:
+                start_ad(v["id"])   # adds logo, product, facts and contact; then asks for approval
             else:
-                db.notify("approval", f"Video ready to watch and approve: {v['title']}", f"/youtube#v{v['id']}")
+                await _video_done(v["id"])
         elif status == "failed":
             err = d.get("failure_message") or d.get("failure_code") or "unknown reason"
             update(v["id"], status="failed", error=f"HeyGen: {err}")
             db.log("error", f"HeyGen video failed: {v['title']}: {err}")
             db.notify("alert", f"HeyGen video failed: {v['title']}", f"/youtube#v{v['id']}")
+
+
+async def _video_done(vid: int) -> None:
+    v = get(vid)
+    if db.get_setting("video_mode") == "auto":
+        await publish(vid)
+    else:
+        db.notify("approval", f"Video ready to watch and approve: {v['title']}", f"/youtube#v{vid}")
+
+
+# ---------- ad version: logo, product photo, fact tiles and contact bar around the presenter ----------
+
+FACTS_PROMPT = """You plan the on-screen labels of a 30-second vertical product ad for Arambhika (lithium-ion battery \
+pack parts, B2B, India). The screen shows the product photo big at the top, the presenter below on the left, and 3 or \
+4 small label tiles on the right that appear one by one while the presenter speaks.
+
+Pick 3 or 4 facts a buyer cares about, taken only from the product data or the script: sizes (width, thickness, \
+length), material, cell type or series, current, use or application. Rules:
+- Never prices, rates, costs, discounts, stock or delivery promises.
+- label: 1 or 2 words, e.g. Width, Thickness, Material, Use.
+- value: at most 20 characters, digits and units as written, e.g. "8 mm", "0.15 mm", "Pure nickel", "E-bike packs".
+- say: 2 to 4 words copied exactly from the script, at the moment this fact should appear (in the order spoken).
+- measure: "horizontal" or "vertical" only for at most one size fact that matches the whole product as it appears \
+in the photo along that direction (e.g. the width of a board seen from the top). If the photo shows a roll, a stack, \
+an angle view, or you are unsure, use "none".
+Finish by calling ad_facts."""
+
+FACTS_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["facts"],
+    "properties": {"facts": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["label", "value", "say", "measure"],
+        "properties": {"label": {"type": "string"}, "value": {"type": "string"}, "say": {"type": "string"},
+                       "measure": {"type": "string", "enum": ["horizontal", "vertical", "none"]}}}}},
+}
+
+_ad_tasks: set = set()
+
+
+def ad_path(vid: int) -> Path:
+    return config.DATA_DIR / "videos" / f"ad-{vid}.mp4"
+
+
+def start_ad(vid: int) -> None:
+    """Make the ad version in the background (2 to 4 minutes on the small server)."""
+    import asyncio
+    update(vid, ad_status="making", ad_error="")
+    t = asyncio.create_task(make_ad(vid))
+    _ad_tasks.add(t)
+    t.add_done_callback(_ad_tasks.discard)
+
+
+async def product_photo(product: dict | None) -> bytes | None:
+    """A picture of the product: first one added in the Knowledge base, else the store picture."""
+    from . import library
+    if not product:
+        return None
+    for f in library.list_files(product["id"]):
+        if f["mime"].startswith("image/") and library.file_path(f).exists():
+            return library.file_path(f).read_bytes()
+    url = library.zoho_image_url(product)
+    if url:
+        try:
+            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+                r = await client.get(url)
+            if r.status_code == 200 and r.headers.get("content-type", "").startswith("image/"):
+                return r.content
+        except httpx.HTTPError as e:
+            log.warning("product photo download failed: %s", e)
+    return None
+
+
+async def plan_facts(v, product: dict | None, photo: bytes | None) -> list[dict]:
+    """Claude picks 3-4 facts and when they appear. A small call (about 1 to 2 US cents)."""
+    import base64
+    from . import core, library
+    from .core import Tool
+    p = product or {}
+    data = {"name": p.get("name") or v["product_name"], "category": p.get("category") or "",
+            "description": adstyle.strip_prices(p.get("description") or ""),
+            "notes": adstyle.strip_prices(library.get_notes(p["id"]) if p.get("id") else "")}
+    content: list[dict] = []
+    if photo:
+        try:
+            img = adstyle.trim_photo(photo)
+            img.thumbnail((800, 800))
+            buf = __import__("io").BytesIO()
+            img.save(buf, "JPEG", quality=85)
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                        "data": base64.b64encode(buf.getvalue()).decode()}})
+        except Exception as e:
+            log.warning("photo for Claude failed: %s", e)
+    content.append({"type": "text", "text": (
+        ("The product photo as it will appear is attached.\n\n" if photo else "There is no product photo.\n\n")
+        + f"Product data:\n{json.dumps(data, ensure_ascii=False)}\n\nScript:\n{adstyle.strip_prices(v['script'])}")})
+    tool = Tool("ad_facts", "Finish: the 3 or 4 on-screen facts.", FACTS_SCHEMA, final=True)
+    res = await core.run("video_ad_facts", [{"type": "text", "text": FACTS_PROMPT}],
+                         [{"role": "user", "content": content}], [tool], effort="low", max_turns=2)
+    return list(res.final.get("facts") or [])
+
+
+async def make_ad(vid: int) -> None:
+    """Build the ad version. If anything fails the plain HeyGen video stays, and Saurabh gets an alert."""
+    v = get(vid)
+    work = config.DATA_DIR / "videos" / f"work-{vid}"
+    raw = config.DATA_DIR / "videos" / f"raw-{vid}.mp4"
+    out = ad_path(vid)
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    note = ""
+    try:
+        d = await _video_info(v["heygen_id"])
+        url = d.get("video_url") or d.get("captioned_video_url")   # without HeyGen's captions: we draw our own
+        if not url:
+            raise RuntimeError("HeyGen gave no video link")
+        async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=30), follow_redirects=True) as client:
+            async with client.stream("GET", url) as r:
+                r.raise_for_status()
+                with raw.open("wb") as f:
+                    async for chunk in r.aiter_bytes(1 << 20):
+                        f.write(chunk)
+            srt = ""
+            if d.get("subtitle_url"):
+                try:
+                    rs = await client.get(d["subtitle_url"])
+                    srt = rs.text if rs.status_code == 200 else ""
+                except httpx.HTTPError:
+                    srt = ""
+        duration = await adstyle.probe_duration(raw)
+        with db.connect() as c:
+            row = c.execute("SELECT * FROM products WHERE id=?", (v["product_id"] or "",)).fetchone()
+        product = dict(row) if row else None
+        photo = await product_photo(product)
+        try:
+            raw_facts = await plan_facts(v, product, photo)
+        except Exception as e:
+            log.warning("fact planning failed: %s", e)
+            raw_facts, note = [], f" (no fact tiles: {e})"
+        cues = adstyle.parse_srt(srt)
+        script = adstyle.strip_prices(v["script"])
+        facts = adstyle.schedule(adstyle.clean_facts(raw_facts), adstyle.word_times(cues, script, duration), duration)
+        s = db.all_settings()
+        plan = adstyle.Plan(product_name=(product or {}).get("name") or v["product_name"] or v["title"],
+                            category=(product or {}).get("category") or "", photo=photo, facts=facts,
+                            captions=adstyle.caption_chunks(cues, script, duration), duration=duration,
+                            phone=s.get("ad_phone") or "93155 45821", website=s.get("ad_website") or "www.arambhika.com")
+        await adstyle.render(plan, raw, work, out)
+        update(vid, ad_status="done", ad_error="", ad_facts=json.dumps(
+            [{"label": f.label, "value": f.value, "at": round(f.at, 1)} for f in facts], ensure_ascii=False))
+        db.log("video", f"Ad version ready for '{v['title']}': logo, product photo, {len(facts)} fact tiles, contact bar" + note)
+    except Exception as e:
+        log.exception("ad version failed")
+        out.unlink(missing_ok=True)
+        update(vid, ad_status="failed", ad_error=str(e)[:400])
+        db.log("error", f"Could not make the ad version of '{v['title']}': {e}")
+        db.notify("alert", f"Could not add logo, product and contact to '{v['title']}'. The plain video is kept: {e}",
+                  f"/youtube#v{vid}")
+    finally:
+        raw.unlink(missing_ok=True)
+        shutil.rmtree(work, ignore_errors=True)
+    await _video_done(vid)
 
 
 async def refresh_video_url(vid: int) -> str:
@@ -416,21 +598,25 @@ async def refresh_video_url(vid: int) -> str:
     return url
 
 
-async def publish(vid: int) -> None:
+async def publish(vid: int, plain: bool = False) -> None:
+    """Post on YouTube: the ad version when there is one (unless plain), else HeyGen's captioned video."""
     v = get(vid)
     if v["status"] not in ("ready", "failed") or not v["heygen_id"]:
         return
+    ad = ad_path(vid)
+    use_ad = not plain and (v["ad_status"] or "") == "done" and ad.exists()
     update(vid, status="uploading", error="")
-    path = config.DATA_DIR / "videos" / f"{vid}.mp4"
+    path = ad if use_ad else config.DATA_DIR / "videos" / f"{vid}.mp4"
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        url = await refresh_video_url(vid)
-        async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=30), follow_redirects=True) as client:
-            async with client.stream("GET", url) as r:
-                r.raise_for_status()
-                with path.open("wb") as f:
-                    async for chunk in r.aiter_bytes(1 << 20):
-                        f.write(chunk)
+        if not use_ad:
+            url = await refresh_video_url(vid)
+            async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=30), follow_redirects=True) as client:
+                async with client.stream("GET", url) as r:
+                    r.raise_for_status()
+                    with path.open("wb") as f:
+                        async for chunk in r.aiter_bytes(1 << 20):
+                            f.write(chunk)
         yt_id = await youtube.upload(path, v["title"], v["description"], json.loads(v["tags"] or "[]"),
                                      db.get_setting("youtube_privacy"))
     except Exception as e:
@@ -438,7 +624,10 @@ async def publish(vid: int) -> None:
         db.notify("alert", f"YouTube upload failed: {e}", f"/youtube#v{vid}")
         return
     finally:
-        path.unlink(missing_ok=True)
+        if not use_ad:
+            path.unlink(missing_ok=True)
+    if use_ad:
+        ad.unlink(missing_ok=True)
     update(vid, status="published", youtube_id=yt_id)
     db.log("video", f"Published on YouTube: https://youtube.com/shorts/{yt_id}")
     db.notify("info", f"Posted on YouTube: {v['title']}", f"https://youtube.com/shorts/{yt_id}")

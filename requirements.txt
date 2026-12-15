@@ -5,3 +5,5 @@ httpx==0.29.0
 anthropic==2.20.0
 itsdangerous==2.2.0
 python-multipart==0.0.34
+Pillow==13.0.0
+imageio-ffmpeg==0.8.2

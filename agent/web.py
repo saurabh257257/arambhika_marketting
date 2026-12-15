@@ -186,6 +186,10 @@ async def lifespan(app: FastAPI):
             db.set_setting("video_language", VIDEO_LANGUAGE)
         db.set_setting("video_daily_on_done", True)
         db.log("video", "Daily video scripts switched on (approve-first). Change it on YouTube > Presenter & settings.")
+    with db.connect() as c:   # an ad version cut short by a restart: make it again
+        unfinished = [r["id"] for r in c.execute("SELECT id FROM videos WHERE ad_status='making' AND status='ready'")]
+    for vid in unfinished:
+        video.start_ad(vid)
     tasks = [asyncio.create_task(_product_loop()), asyncio.create_task(_video_loop()),
              asyncio.create_task(_webhook_loop()), asyncio.create_task(_warm_heygen())]
     db.log("system", f"Agent started (version {VERSION})")
@@ -713,12 +717,34 @@ async def video_details(vid: int, title: str = Form(...), description: str = For
 
 
 @app.post("/videos/{vid}/publish")
-async def video_publish(vid: int):
+async def video_publish(vid: int, version: str = Form("ad")):
     v = video.get(vid)
     if not v or v["status"] not in ("ready", "failed") or not v["heygen_id"]:
         return back("/youtube", "This video can't be posted now")
-    _spawn(video.publish(vid))
+    if v["ad_status"] == "making" and version != "plain":
+        return back(f"/youtube#v{vid}", "The ad version is still being made. Wait a few minutes, then post.")
+    _spawn(video.publish(vid, plain=version == "plain"))
     return back(f"/youtube#v{vid}", "Uploading to YouTube. It shows under Posted in a minute or two.")
+
+
+@app.post("/videos/{vid}/ad")
+async def video_make_ad(vid: int):
+    """Make (or make again) the ad version of a finished video. No HeyGen cost."""
+    v = video.get(vid)
+    if not v or v["status"] not in ("ready", "failed") or not v["heygen_id"]:
+        return back("/youtube", "This video can't be changed now")
+    if v["ad_status"] == "making":
+        return back(f"/youtube#v{vid}", "Already being made")
+    video.start_ad(vid)
+    return back(f"/youtube#v{vid}", "Adding logo, product photo, facts and contact details. Takes 2 to 4 minutes; refresh to see it.")
+
+
+@app.get("/videos/{vid}/ad.mp4")
+async def video_ad_file(vid: int):
+    path = video.ad_path(vid)
+    if not path.exists():
+        return PlainTextResponse("not found", status_code=404)
+    return FileResponse(path, media_type="video/mp4")
 
 
 @app.post("/videos/{vid}/reject")
@@ -744,12 +770,15 @@ async def video_setup_save(heygen_avatar_id: str = Form(""), heygen_voice_id: st
                            video_daily: str = Form("0"), video_time: str = Form("10:00"),
                            video_mode: str = Form("approval"), video_language: str = Form(...),
                            video_background: str = Form("#0f766e"), youtube_privacy: str = Form("public"),
-                           heygen_engine: str = Form("avatar_iii")):
+                           heygen_engine: str = Form("avatar_iii"), video_ad_style: str = Form("0"),
+                           ad_phone: str = Form("93155 45821"), ad_website: str = Form("www.arambhika.com")):
     values = {"heygen_engine": heygen_engine if heygen_engine in ("avatar_iii", "avatar_iv", "auto") else "avatar_iii",
               "heygen_avatar_id": heygen_avatar_id.strip(), "heygen_voice_id": heygen_voice_id.strip(),
               "video_daily": video_daily == "1", "video_time": video_time if len(video_time) == 5 else "10:00",
               "video_mode": "auto" if video_mode == "auto" else "approval", "video_language": video_language.strip(),
-              "video_background": video_background, "youtube_privacy": youtube_privacy
+              "video_background": video_background, "video_ad_style": video_ad_style == "1",
+              "ad_phone": " ".join(ad_phone.split())[:20] or "93155 45821",
+              "ad_website": ad_website.strip()[:40] or "www.arambhika.com", "youtube_privacy": youtube_privacy
               if youtube_privacy in ("public", "unlisted", "private") else "public"}
     for k, v in values.items():
         db.set_setting(k, v)
