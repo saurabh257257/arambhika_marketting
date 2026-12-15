@@ -488,10 +488,11 @@ def build(plan: Plan, video: Path, work: Path, out: Path) -> list[str]:
     for i, (a, b, text) in enumerate(plan.captions):
         add_layer(draw_caption(text), f"cap{i}", CAPTION[0], CAPTION[1], a, b, fade=0.15)
     chains.append(f"[{last}]fade=t=in:st=0:d=0.4:color=white,format=yuv420p[vout]")
-    script = work / "graph.txt"
-    script.write_text(";\n".join(chains))
+    graph = ";".join(chains)
+    (work / "graph.txt").write_text(graph)   # kept for debugging
+    # Inline graph: -filter_complex_script was removed in newer ffmpeg (7.1+), the graph is only a few KB.
     return [ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", "error", *inputs,
-            "-filter_complex_script", str(script), "-map", "[vout]", "-map", "0:a?",
+            "-filter_complex", graph, "-map", "[vout]", "-map", "0:a?",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-r", str(FPS),
             "-c:a", "aac", "-b:a", "160k", "-t", dur, "-movflags", "+faststart", str(out)]
 
