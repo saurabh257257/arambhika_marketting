@@ -61,7 +61,10 @@ def init() -> None:
             updated_at TEXT NOT NULL
         );""")
         cols = {r["name"] for r in c.execute("PRAGMA table_info(videos)")}
-        for col in ("ad_status", "ad_error", "ad_facts"):   # ad version: '' | making | done | failed
+        # ad version: '' | making | done | failed. Create page videos: source='custom', price he typed, own
+        # pictures (file names under images_dir), hold = presenter holds the product, hold_look = that HeyGen look.
+        for col in ("ad_status", "ad_error", "ad_facts", "source", "price", "images", "hold", "hold_look",
+                    "product_ids"):
             if col not in cols:
                 c.execute(f"ALTER TABLE videos ADD COLUMN {col} TEXT DEFAULT ''")
 
@@ -165,7 +168,7 @@ async def shorten_waiting(vid: int) -> str:
             "seconds) to keep it under 30 seconds. Read it and approve again.")
     update(vid, script=data["script"], title=data.get("title") or v["title"], status="script_ready", error=note)
     db.log("video", f"'{v['title']}': {note}")
-    db.notify("approval", f"Script shortened to under 30 seconds, check and approve: {v['title']}", f"/youtube#v{vid}")
+    db.notify("approval", f"Script shortened to under 30 seconds, check and approve: {v['title']}", f"/videos/library#v{vid}")
     return note
 
 
@@ -208,7 +211,7 @@ async def make_script(product_id: str | None = None) -> int:
     if s["video_mode"] == "auto":
         await render(vid)
     else:
-        db.notify("approval", f"Video script ready for approval: {data['title']}", f"/youtube#v{vid}")
+        db.notify("approval", f"Video script ready for approval: {data['title']}", f"/videos/library#v{vid}")
     return vid
 
 
@@ -315,7 +318,7 @@ async def render(vid: int) -> None:
             break
     update(vid, status="failed", error=f"HeyGen: {err}")
     db.log("error", f"HeyGen could not start '{v['title']}': {err}")
-    db.notify("alert", f"HeyGen could not start the video: {err}", f"/youtube#v{vid}")
+    db.notify("alert", f"HeyGen could not start the video: {err}", f"/videos/library#v{vid}")
 
 
 # HeyGen engines, cheapest first. Rough API cost for a 30 second Short (Dec 2026, HeyGen does not publish one table).
@@ -414,7 +417,7 @@ async def poll_rendering() -> None:
         status = d.get("status")
         if status == "completed":
             url = d.get("captioned_video_url") or d.get("video_url") or ""
-            ad = bool(db.get_setting("video_ad_style"))
+            ad = bool(db.get_setting("video_ad_style")) or (v["source"] or "") == "custom"
             update(v["id"], status="ready", video_url=url, thumbnail_url=d.get("thumbnail_url") or "",
                    ad_status="making" if ad else "")
             secs = d.get("duration")
@@ -427,15 +430,24 @@ async def poll_rendering() -> None:
             err = d.get("failure_message") or d.get("failure_code") or "unknown reason"
             update(v["id"], status="failed", error=f"HeyGen: {err}")
             db.log("error", f"HeyGen video failed: {v['title']}: {err}")
-            db.notify("alert", f"HeyGen video failed: {v['title']}", f"/youtube#v{v['id']}")
+            db.notify("alert", f"HeyGen video failed: {v['title']}", f"/videos/library#v{v['id']}")
 
 
 async def _video_done(vid: int) -> None:
     v = get(vid)
+    if (v["source"] or "") == "custom":   # Create page: goes to the Library, posting is set on Schedule
+        if not ad_path(vid).exists():
+            try:
+                await keep_plain(vid)
+            except Exception as e:
+                log.warning("could not keep plain video %s: %s", vid, e)
+        db.log("video", f"Video ready in the Library: {v['title']}")
+        db.notify("info", f"Video ready in the Library: {v['title']}", f"/videos/library#v{vid}")
+        return
     if db.get_setting("video_mode") == "auto":
         await publish(vid)
     else:
-        db.notify("approval", f"Video ready to watch and approve: {v['title']}", f"/youtube#v{vid}")
+        db.notify("approval", f"Video ready to watch and approve: {v['title']}", f"/videos/library#v{vid}")
 
 
 # ---------- ad version: logo, product photo, fact tiles and contact bar around the presenter ----------
@@ -558,20 +570,24 @@ async def make_ad(vid: int) -> None:
         with db.connect() as c:
             row = c.execute("SELECT * FROM products WHERE id=?", (v["product_id"] or "",)).fetchone()
         product = dict(row) if row else None
-        photo = await product_photo(product)
+        custom = (v["source"] or "") == "custom"
+        photos = saved_images(vid) if custom else []
+        photo = photos[0] if photos else (None if custom else await product_photo(product))
         try:
             raw_facts = await plan_facts(v, product, photo)
         except Exception as e:
             log.warning("fact planning failed: %s", e)
             raw_facts, note = [], f" (no fact tiles: {e})"
         cues = adstyle.parse_srt(srt)
-        script = adstyle.strip_prices(v["script"])
+        script = v["script"] if custom else adstyle.strip_prices(v["script"])
         facts = adstyle.schedule(adstyle.clean_facts(raw_facts), adstyle.word_times(cues, script, duration), duration)
         s = db.all_settings()
-        plan = adstyle.Plan(product_name=(product or {}).get("name") or v["product_name"] or v["title"],
-                            category=(product or {}).get("category") or "", photo=photo, facts=facts,
+        name = (v["product_name"] if custom else "") or (product or {}).get("name") or v["product_name"] or v["title"]
+        plan = adstyle.Plan(product_name=name, category=(product or {}).get("category") or "", photo=photo, facts=facts,
                             captions=adstyle.caption_chunks(cues, script, duration), duration=duration,
-                            phone=s.get("ad_phone") or "93155 45821", website=s.get("ad_website") or "www.arambhika.com")
+                            phone=s.get("ad_phone") or "93155 45821", website=s.get("ad_website") or "www.arambhika.com",
+                            price=(v["price"] or "") if custom else "", photos=photos,
+                            presenter_crop=adstyle.HOLD_CROP if (v["hold_look"] or "") else ())
         await adstyle.render(plan, raw, work, out)
         update(vid, ad_status="done", ad_error="", ad_facts=json.dumps(
             [{"label": f.label, "value": f.value, "at": round(f.at, 1)} for f in facts], ensure_ascii=False))
@@ -582,11 +598,54 @@ async def make_ad(vid: int) -> None:
         update(vid, ad_status="failed", ad_error=str(e)[:400])
         db.log("error", f"Could not make the ad version of '{v['title']}': {e}")
         db.notify("alert", f"Could not add logo, product and contact to '{v['title']}'. The plain video is kept: {e}",
-                  f"/youtube#v{vid}")
+                  f"/videos/library#v{vid}")
     finally:
         raw.unlink(missing_ok=True)
         shutil.rmtree(work, ignore_errors=True)
     await _video_done(vid)
+
+
+def images_dir(vid: int) -> Path:
+    return config.DATA_DIR / "videos" / f"img-{vid}"
+
+
+def saved_images(vid: int) -> list[bytes]:
+    """Pictures chosen on the Create page (product pictures and his own uploads), in order."""
+    v = get(vid)
+    out = []
+    for name in json.loads((v["images"] if v else "") or "[]"):
+        p = images_dir(vid) / name
+        if p.exists():
+            out.append(p.read_bytes())
+    return out
+
+
+def plain_path(vid: int) -> Path:
+    return config.DATA_DIR / "videos" / f"{vid}.mp4"
+
+
+def library_file(vid: int) -> Path | None:
+    """The finished video kept on the server: the ad version, else the plain HeyGen video."""
+    for p in (ad_path(vid), plain_path(vid)):
+        if p.exists() and p.stat().st_size > 0:
+            return p
+    return None
+
+
+async def keep_plain(vid: int) -> Path:
+    """Download HeyGen's captioned video and keep it (HeyGen links expire)."""
+    path = plain_path(vid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    url = await refresh_video_url(vid)
+    tmp = path.with_suffix(".part")
+    async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=30), follow_redirects=True) as client:
+        async with client.stream("GET", url) as r:
+            r.raise_for_status()
+            with tmp.open("wb") as f:
+                async for chunk in r.aiter_bytes(1 << 20):
+                    f.write(chunk)
+    tmp.replace(path)
+    return path
 
 
 async def refresh_video_url(vid: int) -> str:
@@ -603,34 +662,28 @@ async def publish(vid: int, plain: bool = False) -> None:
     v = get(vid)
     if v["status"] not in ("ready", "failed") or not v["heygen_id"]:
         return
-    ad = ad_path(vid)
-    use_ad = not plain and (v["ad_status"] or "") == "done" and ad.exists()
     update(vid, status="uploading", error="")
-    path = ad if use_ad else config.DATA_DIR / "videos" / f"{vid}.mp4"
-    path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        if not use_ad:
-            url = await refresh_video_url(vid)
-            async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=30), follow_redirects=True) as client:
-                async with client.stream("GET", url) as r:
-                    r.raise_for_status()
-                    with path.open("wb") as f:
-                        async for chunk in r.aiter_bytes(1 << 20):
-                            f.write(chunk)
-        yt_id = await youtube.upload(path, v["title"], v["description"], json.loads(v["tags"] or "[]"),
-                                     db.get_setting("youtube_privacy"))
+        yt_id = await upload_youtube(vid, plain)
     except Exception as e:
         update(vid, status="failed", error=f"Upload: {e}")
-        db.notify("alert", f"YouTube upload failed: {e}", f"/youtube#v{vid}")
+        db.notify("alert", f"YouTube upload failed: {e}", f"/videos/library#v{vid}")
         return
-    finally:
-        if not use_ad:
-            path.unlink(missing_ok=True)
-    if use_ad:
-        ad.unlink(missing_ok=True)
     update(vid, status="published", youtube_id=yt_id)
     db.log("video", f"Published on YouTube: https://youtube.com/shorts/{yt_id}")
     db.notify("info", f"Posted on YouTube: {v['title']}", f"https://youtube.com/shorts/{yt_id}")
+
+
+async def upload_youtube(vid: int, plain: bool = False) -> str:
+    """Upload the Library copy (ad version when there is one) to YouTube. The file stays in the Library."""
+    v = get(vid)
+    ad = ad_path(vid)
+    if not plain and (v["ad_status"] or "") == "done" and ad.exists():
+        path = ad
+    else:
+        path = plain_path(vid) if plain_path(vid).exists() else await keep_plain(vid)
+    return await youtube.upload(path, v["title"], v["description"], json.loads(v["tags"] or "[]"),
+                                db.get_setting("youtube_privacy"))
 
 
 async def refresh_stats() -> None:

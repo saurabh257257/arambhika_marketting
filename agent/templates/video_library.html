@@ -1,0 +1,43 @@
+{% extends "base.html" %}{% block title %}Library · Arambhika{% endblock %}{% block body %}
+<div class="row between"><h1>Library</h1><a href="/videos/create"><button class="primary small">Create a video</button></a></div>
+
+{% if lib.making %}<section class="card"><h2>Being made</h2>
+  <ul class="steps">{% for v in lib.making %}<li id="v{{ v.id }}"><b>{{ v.product_name or v.title }}</b>
+    <span class="muted small">· {% if v.status == 'making' %}{{ 'Making the presenter with the product' if v.hold else 'Preparing pictures and script' }}{% elif v.status == 'rendering' %}HeyGen is making the video (3 to 10 minutes){% elif v.status == 'uploading' %}Uploading to YouTube{% else %}Adding logo, name, price and pictures (2 to 4 minutes){% endif %}</span></li>{% endfor %}</ul>
+  <p class="muted small">Refresh to check. You get an alert when it is ready.</p></section>{% endif %}
+
+{% if lib.waiting %}<section class="card"><h2>Daily scripts waiting for your OK</h2>
+  {% for v in lib.waiting %}{% include "_video_card.html" %}{% endfor %}</section>{% endif %}
+
+<section class="vgrid">
+{% for v in lib.done %}{% set posts = lib.posts.get(v.id, []) %}
+  <div class="vcard" id="v{{ v.id }}">
+    {% if v.status == 'failed' and not v.video_url %}<div class="ph"><span><b>Could not make it</b><br>{{ (v.error or '')[:240] }}</span></div>
+    {% else %}<video src="/videos/{{ v.id }}/file.mp4" controls playsinline preload="metadata"></video>{% endif %}
+    <div class="t">{{ v.product_name or v.title }}</div>
+    <div class="muted small">{{ v.day }}{% if v.price %} · {{ v.price }}{% endif %}{% if v.status == 'published' and v.youtube_id %} · <a href="https://youtube.com/shorts/{{ v.youtube_id }}" target="_blank" rel="noopener">On YouTube</a>{% endif %}</div>
+    {% if posts %}<div>{% for p in posts %}<span class="badge {{ 'yt' if p.platform == 'youtube' else 'ig' }}">{{ 'YouTube' if p.platform == 'youtube' else 'Instagram' }} {{ p.post_at|local }}{% if p.status != 'scheduled' %} · {{ p.status }}{% endif %}</span>{% endfor %}</div>{% endif %}
+    {% if v.error and v.status != 'failed' %}<div class="muted small">{{ v.error[:200] }}</div>{% endif %}
+    {% if v.ad_status == 'failed' %}<div class="error small">Logo and pictures could not be added; this is the plain video.</div>{% endif %}
+    <div class="row">
+      {% if v.status == 'failed' and (v.source or '') == 'custom' and not v.video_url %}
+        <form method="post" action="/videos/{{ v.id }}/retry"><button class="small primary">Try again</button></form>
+      {% elif v.status in ['ready', 'published'] %}
+        <a href="/videos/schedule?v={{ v.id }}"><button class="small primary" type="button">Schedule</button></a>
+        {% if v.status == 'ready' and v.ad_status != 'making' %}<form method="post" action="/videos/{{ v.id }}/publish"><input type="hidden" name="version" value="{{ 'ad' if v.ad_status == 'done' else 'plain' }}"><button class="small" onclick="return confirm('Post on YouTube now?')">Post on YouTube now</button></form>{% endif %}
+      {% endif %}
+      <form method="post" action="/videos/{{ v.id }}/remove" onsubmit="return confirm('Remove this video from the Library?')"><button class="small">Remove</button></form>
+    </div>
+    {% if v.status == 'ready' %}<details><summary class="small">YouTube title and description</summary>
+      <form method="post" action="/videos/{{ v.id }}/details" class="stack">
+        <input name="title" value="{{ v.title }}" maxlength="100">
+        <textarea name="description" rows="4">{{ v.description }}</textarea>
+        <input name="tags" value="{{ (v.tags|fromjson)|join(', ') }}" placeholder="tags, comma separated">
+        <button class="small">Save</button></form>
+      <details><summary class="small">Script</summary><p class="small">{{ v.script }}</p></details></details>{% endif %}
+  </div>
+{% else %}
+  <p class="muted">No videos yet. <a href="/videos/create">Create one</a>.</p>
+{% endfor %}
+</section>
+{% endblock %}

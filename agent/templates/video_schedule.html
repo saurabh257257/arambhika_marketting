@@ -1,0 +1,77 @@
+{% extends "base.html" %}{% block title %}Schedule · Arambhika{% endblock %}{% block body %}
+<h1>Schedule</h1>
+
+{% set problems = (yt.problems if yt else []) %}
+{% if not yt_set or problems or yt_err %}
+<section class="card">
+  <h2>Connect YouTube</h2>
+  <ul class="small">
+    {% if yt_err %}<li>YouTube check failed: {{ yt_err }}</li>{% endif %}
+    {% for p in problems %}<li>{{ p }}</li>{% endfor %}
+  </ul>
+  {% if connect_url %}
+  <ol class="small">
+    <li><a href="{{ connect_url }}" target="_blank" rel="noopener">Open Google sign-in</a> and choose <b>info@arambhika.com</b> (the account that owns the channel). Allow everything it asks.</li>
+    <li>Google then opens a page that says <i>"This site can't be reached"</i>. That is expected.</li>
+    <li>Copy the whole address from the browser bar (it starts with <code>http://localhost/?...code=</code>) and paste it here:</li>
+  </ol>
+  <form method="post" action="/youtube/connect" class="row"><input name="code" placeholder="http://localhost/?code=..." required autocomplete="off"><button class="primary">Connect</button></form>
+  {% else %}<p class="small">Add the YouTube client ID and secret on the <a href="/keys">Keys</a> page first.</p>{% endif %}
+</section>
+{% endif %}
+
+{% macro picker(platform) %}
+<form method="post" action="/videos/schedule" class="pick">
+  <input type="hidden" name="platform" value="{{ platform }}">
+  <label>Video from Library
+    <select name="video_id" required>
+      <option value="">Choose a video</option>
+      {% for v in ready %}<option value="{{ v.id }}" {{ 'selected' if v.id == pick }}>{{ v.product_name or v.title }} · {{ v.day }}{% if v.status == 'published' %} (already on YouTube){% endif %}</option>{% endfor %}
+    </select></label>
+  <label>Post time (India time) <input type="datetime-local" name="when" value="{{ default_when }}" required></label>
+  <button class="primary">Schedule on {{ 'YouTube' if platform == 'youtube' else 'Instagram' }}</button>
+</form>
+{% endmacro %}
+
+{% macro listing(items, platform) %}
+<ul class="steps">
+{% for p in items %}<li><b>{{ p.product_name or p.title }}</b><br>
+  <span class="muted small">{{ p.post_at|local }} ·
+  {% if p.status == 'scheduled' %}{{ 'Waiting' if platform == 'youtube' else 'Saved (Instagram posting comes later)' }}
+  {% elif p.status == 'posted' %}Posted{% if platform == 'youtube' %} · <a href="https://youtube.com/shorts/{{ p.result }}" target="_blank" rel="noopener">Watch</a>{% endif %}
+  {% elif p.status == 'posting' %}Posting now
+  {% else %}<span class="error">Failed: {{ p.result[:200] }}</span>{% endif %}</span>
+  {% if p.status in ['scheduled', 'failed'] %}<form method="post" action="/videos/schedule/{{ p.id }}/cancel" class="inline"><button class="link small">Cancel</button></form>{% endif %}
+</li>{% else %}<li class="muted small">Nothing scheduled.</li>{% endfor %}
+</ul>
+{% endmacro %}
+
+{% if not ready %}<p class="muted">No finished videos yet. <a href="/videos/create">Create one</a>, it shows up in the Library and here.</p>{% endif %}
+
+<div class="sched">
+  <section class="card" id="youtube">
+    <h2>YouTube {% if yt and yt.channel %}<span class="muted small">· {{ yt.channel.title }} · {{ yt.channel.subscribers }} subscribers</span>{% endif %}</h2>
+    {{ picker('youtube') }}
+    <p class="muted small">Posted {{ settings.youtube_privacy }} as a Short at that time. Change public/unlisted on <a href="/videos/setup">Presenter</a>.</p>
+    {{ listing(yt_posts, 'youtube') }}
+  </section>
+  <section class="card" id="instagram">
+    <h2>Instagram</h2>
+    {{ picker('instagram') }}
+    <p class="muted small">Instagram is not connected yet. The plan is saved here and will post once Instagram is linked.</p>
+    {{ listing(ig_posts, 'instagram') }}
+  </section>
+</div>
+
+<section class="card">
+  <div class="row between"><h2>Posted on YouTube</h2><form method="post" action="/youtube/stats"><button class="small">Refresh views</button></form></div>
+  <ul class="steps">
+  {% for v in rows %}{% set st = v.stats|fromjson %}<li>
+    <a href="https://youtube.com/shorts/{{ v.youtube_id }}" target="_blank" rel="noopener"><b>{{ v.title }}</b></a><br>
+    <span class="muted small">{{ v.day }} · {{ v.product_name }}</span> · {{ st.viewCount or 0 }} views · {{ st.likeCount or 0 }} likes ·
+    <a href="/youtube/comments?v={{ v.youtube_id }}">{{ st.commentCount or 0 }} comments</a></li>
+  {% else %}<li class="muted">Nothing posted yet.</li>{% endfor %}
+  </ul>
+  <p class="muted small">{% if settings.video_daily %}The agent also writes a daily script at {{ settings.video_time }}; it waits in the Library for your OK. {% endif %}{% if hg %}HeyGen: {{ hg.label }}.{% endif %} <a href="/videos/setup">Settings</a></p>
+</section>
+{% endblock %}
