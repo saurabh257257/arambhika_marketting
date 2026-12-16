@@ -317,7 +317,6 @@ def test_failed_video_retries_with_valid_idempotency_key(monkeypatch):
     assert re.fullmatch(r"[A-Za-z0-9_\-:.]{1,255}", video.idempotency_key(1, "1080p", "2026-12-14T15:30:00+00:00"))
     with TestClient(web.app, base_url="https://testserver") as client:
         client.post("/login", data={"password": "abcdefghij"})
-        assert "Approve script &amp; make video" in client.get("/videos/library").text  # failed video can be retried
         client.post("/videos/1/script", data={"title": title, "script": "Short script for the holder strip.",
                                                "description": "Desc", "tags": "", "action": "render"})
     assert keys and all(re.fullmatch(r"[A-Za-z0-9_\-:.]{1,255}", k) for k in keys)

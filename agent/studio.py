@@ -46,9 +46,16 @@ CREATE INDEX IF NOT EXISTS idx_video_posts ON video_posts(status, post_at);
 def init() -> None:
     with db.connect() as c:
         c.executescript(SCHEMA)
-        # Daily scripts waiting from before the Create page: give them the same product layout.
-        c.execute("UPDATE videos SET source='custom', hold='yes', images='[]', product_ids=json_array(product_id) "
-                  "WHERE status='script_ready' AND COALESCE(source,'')='' AND COALESCE(product_id,'')!=''")
+    if not db.get_setting("daily_scripts_off_done"):
+        # Saurabh (16 Dec): no daily scripts waiting in the Library; videos are made from the Create page.
+        # One time only; Presenter settings can turn daily scripts back on.
+        db.set_setting("video_daily", False)
+        db.set_setting("daily_scripts_off_done", True)
+        with db.connect() as c:
+            n = c.execute("UPDATE videos SET status='rejected', error='Daily script removed (Create page instead)' "
+                          "WHERE status='script_ready'").rowcount
+        db.log("video", f"Daily video scripts switched off and {n} waiting script(s) removed, as asked. "
+                        "Make videos on Videos > Create.")
 
 
 # ---------- Create ----------
@@ -80,7 +87,8 @@ def default_description(name: str, script: str) -> str:
     return f"{name}\n\n{script}\n\nWhatsApp / Call {phone}\n{site}"
 
 
-def create(name: str, price: str, script: str, product_ids: list[str], uploads: list[bytes], hold: bool) -> int:
+def create(name: str, price: str, script: str, product_ids: list[str], uploads: list[bytes], hold: bool,
+           avatar_id: str = "") -> int:
     """Save the request and its uploaded pictures. The caller starts make(vid) in the background."""
     name = " ".join(name.split())[:120]
     first = product_ids[0] if product_ids else ""
@@ -88,10 +96,10 @@ def create(name: str, price: str, script: str, product_ids: list[str], uploads: 
     with db.connect() as c:
         vid = c.execute(
             "INSERT INTO videos(day,product_id,product_name,title,script,description,tags,status,source,price,images,"
-            "hold,product_ids,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "hold,product_ids,avatar_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (today, first, name, default_title(name), script.strip(), "", json.dumps(["arambhika", "lithium battery"]),
              "making", "custom", " ".join(price.split())[:30], "[]", "yes" if hold else "",
-             json.dumps(product_ids), db.iso(), db.iso())).lastrowid
+             json.dumps(product_ids), avatar_id.strip(), db.iso(), db.iso())).lastrowid
     names = []
     d = video.images_dir(vid)
     d.mkdir(parents=True, exist_ok=True)
@@ -229,6 +237,8 @@ async def make(vid: int) -> None:
                      description=(v["description"] or "").strip() or default_description(v["product_name"], script))
         await video.ensure_presenter()
         s = dict(db.all_settings())
+        if v["avatar_id"]:   # presenter chosen on the Create page for this video
+            s["heygen_avatar_id"] = v["avatar_id"]
         look = ""
         if v["hold_look"]:
             look = v["hold_look"]   # made on an earlier try
@@ -286,14 +296,16 @@ def products_for_picker() -> list[dict]:
     return out
 
 
+def categories(products: list[dict]) -> list[str]:
+    return sorted({p["category"] for p in products if p["category"]}, key=str.lower)
+
+
 # ---------- Library ----------
 
 def library_rows() -> dict[str, list]:
     with db.connect() as c:
         making = c.execute("SELECT * FROM videos WHERE status IN ('making','rendering','uploading') OR "
                            "(status='ready' AND ad_status='making') ORDER BY id DESC").fetchall()
-        waiting = c.execute("SELECT * FROM videos WHERE status='script_ready' OR (status='failed' AND "
-                            "COALESCE(source,'')!='custom' AND script!='' AND video_url='') ORDER BY id DESC").fetchall()
         done = c.execute("SELECT * FROM videos WHERE (status='ready' AND COALESCE(ad_status,'')!='making') OR "
                          "status='published' OR (status='failed' AND (video_url!='' OR source='custom')) "
                          "ORDER BY id DESC LIMIT 100").fetchall()
@@ -301,7 +313,7 @@ def library_rows() -> dict[str, list]:
     by_video: dict[int, list] = {}
     for p in posts:
         by_video.setdefault(p["video_id"], []).append(p)
-    return {"making": making, "waiting": waiting, "done": done, "posts": by_video}
+    return {"making": making, "done": done, "posts": by_video}
 
 
 # ---------- Schedule ----------

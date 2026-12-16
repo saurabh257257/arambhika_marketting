@@ -809,13 +809,20 @@ def _presenter() -> dict:
 
 @app.get("/videos/create", response_class=HTMLResponse)
 async def video_create_page(request: Request):
-    return render(request, "video_create.html", products=studio.products_for_picker(), presenter=_presenter(),
+    products = studio.products_for_picker()
+    presenters: list = []
+    if config.is_set("HEYGEN_API_KEY"):   # Indian-looking presenters, cheapest first (cached for an hour)
+        (looks, voices), _ = await _safe(video.heygen_choices(), ([], []))
+        presenters = video.shortlist(looks, voices, db.get_setting("heygen_avatar_id") or "")[0]
+    return render(request, "video_create.html", products=products, categories=studio.categories(products),
+                  presenter=_presenter(), presenters=presenters, current_avatar=db.get_setting("heygen_avatar_id") or "",
                   max_words=video.MAX_WORDS, heygen=config.is_set("HEYGEN_API_KEY"), max_images=studio.MAX_IMAGES)
 
 
 @app.post("/videos/create")
 async def video_create(name: str = Form(""), price: str = Form(""), script: str = Form(""),
-                       product_ids: list[str] = Form([]), images: list[UploadFile] = File([]), hold: str = Form("")):
+                       product_ids: list[str] = Form([]), images: list[UploadFile] = File([]), hold: str = Form(""),
+                       avatar_id: str = Form("")):
     if not name.strip():
         return back("/videos/create", "Type the product name")
     if not config.is_set("HEYGEN_API_KEY"):
@@ -830,7 +837,7 @@ async def video_create(name: str = Form(""), price: str = Form(""), script: str 
         if data and len(data) <= library.MAX_BYTES:
             uploads.append(data)
     ids = [p for p in dict.fromkeys(x.strip() for x in product_ids) if p][:10]
-    vid = studio.create(name, price, script, ids, uploads, hold == "1")
+    vid = studio.create(name, price, script, ids, uploads, hold == "1", avatar_id)
     _spawn(studio.make(vid))
     return back(f"/videos/library#v{vid}", "Making the video. It takes 5 to 15 minutes and then shows here, ready to schedule.")
 

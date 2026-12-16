@@ -46,12 +46,19 @@ def test_create_page_lists_products_and_brand(monkeypatch):
     monkeypatch.setattr(video, "quota", quota)
     monkeypatch.setattr(youtube, "status", status)
     web._quota_cache.clear()
+
+    async def choices(force=False):
+        return ([{"id": "a_rahul", "name": "Rahul Business", "gender": "male", "image": "https://img/r.jpg", "tags": [],
+                  "fit": 6, "cost_rank": 0, "cost": "about $0.50", "voice_name": ""}], [])
+    monkeypatch.setattr(video, "heygen_choices", choices)
     with TestClient(web.app, base_url="https://testserver") as client:
         client.post("/login", data={"password": "abcdefghij"})
         page = client.get("/videos/create").text
         assert "/static/brand/logo.png" in page and "www.arambhika.com" in page
         assert 'name="product_ids" value="p1"' in page and "Cell Holder 18650" in page and "/zimg/doc1/n.jpg" in page
-        for field in ('name="name"', 'name="price"', 'name="script"', 'name="images"', 'name="hold"'):
+        assert 'value="a_rahul"' in page and "Rahul Business" in page and '<option value="holders">Holders' in page
+        assert 'data-cat="nickel"' in page
+        for field in ('name="avatar_id"', 'name="name"', 'name="price"', 'name="script"', 'name="images"', 'name="hold"'):
             assert field in page
         assert client.get("/videos/library").status_code == 200
         page = client.get("/videos/schedule").text
@@ -174,3 +181,17 @@ def test_ad_with_price_and_several_photos(tmp_path):
     out = tmp_path / "ad.mp4"
     asyncio.run(adstyle.render(plan, raw, tmp_path / "w", out))
     assert out.stat().st_size > 10000
+
+
+def test_waiting_daily_scripts_removed_once():
+    video.init()
+    db.set_setting("video_daily", True)
+    with db.connect() as c:
+        c.execute("INSERT INTO videos(day,title,status,created_at,updated_at) VALUES('d','Old','script_ready',?,?)",
+                  (db.iso(), db.iso()))
+    db.set_setting("daily_scripts_off_done", False)
+    studio.init()
+    assert video.get(1)["status"] == "rejected" and db.get_setting("video_daily") is False
+    db.set_setting("video_daily", True)   # he can turn it back on; not undone again
+    studio.init()
+    assert db.get_setting("video_daily") is True
