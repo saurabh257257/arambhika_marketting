@@ -1,15 +1,11 @@
 {% extends "base.html" %}{% block title %}Library · Arambhika{% endblock %}{% block body %}
-<div class="row between"><h1>Library</h1><div class="row">
-  <form method="post" action="/videos/new"><button class="small">Agent writes a script</button></form>
-  <a href="/videos/create"><button class="primary small">Create a video</button></a></div></div>
+<div class="row between"><h1>Library</h1><a href="/videos/create"><button class="primary small">Create a video</button></a></div>
 
 {% if lib.making %}<section class="card"><h2>Being made</h2>
   <ul class="steps">{% for v in lib.making %}<li id="v{{ v.id }}"><b>{{ v.product_name or v.title }}</b>
     <span class="muted small">· {% if v.status == 'making' %}{{ 'Making the presenter with the product' if v.hold else 'Preparing pictures and script' }}{% elif v.status == 'rendering' %}HeyGen is making the video (3 to 10 minutes){% elif v.status == 'uploading' %}Uploading to YouTube{% else %}Adding logo, name, price and pictures (2 to 4 minutes){% endif %}</span></li>{% endfor %}</ul>
   <p class="muted small">Refresh to check. You get an alert when it is ready.</p></section>{% endif %}
 
-{% if lib.waiting %}<section class="card"><h2>Daily scripts waiting for your OK</h2>
-  {% for v in lib.waiting %}{% include "_video_card.html" %}{% endfor %}</section>{% endif %}
 
 <section class="vgrid">
 {% for v in lib.done %}{% set posts = lib.posts.get(v.id, []) %}

@@ -8,40 +8,56 @@
 
 <form class="card vform" method="post" action="/videos/create" enctype="multipart/form-data" id="create">
   <div class="two">
-    <label>Product name <input name="name" id="pname" required maxlength="120" placeholder="e.g. Pure Nickel Strip 8 mm"></label>
+    <label>Product category <select id="cat">
+      <option value="">All categories</option>
+      {% for c in categories %}<option value="{{ c|lower }}">{{ c }}</option>{% endfor %}</select></label>
+    <div>
+      <label>Product (from Zoho)</label>
+      <details class="picker" id="picker">
+        <summary id="pick-label">Choose product</summary>
+        <div class="pop">
+          <input type="search" id="pick-q" placeholder="Search products" autocomplete="off">
+          <div class="opts">
+          {% for p in products %}<label class="opt" data-q="{{ (p.name ~ ' ' ~ p.category)|lower }}" data-cat="{{ p.category|lower }}">
+            <input type="checkbox" name="product_ids" value="{{ p.id }}" data-name="{{ p.name }}">
+            {% if p.pic %}<img src="{{ p.pic }}" alt="" loading="lazy">{% else %}<span class="noimg"></span>{% endif %}
+            <span>{{ p.name }}<small>{{ p.category }}{% if not p.pic %} · no picture{% endif %}</small></span></label>
+          {% else %}<p class="muted small" style="padding:10px">No products yet. They sync from Zoho every 6 hours.</p>{% endfor %}
+          </div>
+        </div>
+      </details>
+      <div class="chips" id="chips"></div>
+      <p class="muted small">Its Zoho pictures go in the video. Tick more than one to show several products.</p>
+    </div>
+  </div>
+
+  <div class="two">
+    <label>Name on screen <input name="name" id="pname" required maxlength="120" placeholder="Filled in when you choose a product"></label>
     <label>Price <input name="price" maxlength="30" placeholder="e.g. ₹450 per roll (optional)"></label>
   </div>
 
   <label>Script <span class="muted small" id="count">Leave empty and the agent writes it. Max 30 seconds.</span>
     <textarea name="script" id="script" rows="5" placeholder="What the presenter says, in simple words. About 60 words is 30 seconds."></textarea></label>
 
-  <div>
-    <label>Pictures from Zoho products</label>
-    <details class="picker" id="picker">
-      <summary id="pick-label">Select products ({{ products|length }})</summary>
-      <div class="pop">
-        <input type="search" id="pick-q" placeholder="Search products" autocomplete="off">
-        <div class="opts">
-        {% for p in products %}<label class="opt" data-q="{{ (p.name ~ ' ' ~ p.category)|lower }}">
-          <input type="checkbox" name="product_ids" value="{{ p.id }}" data-name="{{ p.name }}">
-          {% if p.pic %}<img src="{{ p.pic }}" alt="" loading="lazy">{% else %}<span class="noimg"></span>{% endif %}
-          <span>{{ p.name }}<small>{{ p.category }}{% if not p.pic %} · no picture{% endif %}</small></span></label>
-        {% else %}<p class="muted small" style="padding:10px">No products yet. They sync from Zoho every 6 hours.</p>{% endfor %}
-        </div>
-      </div>
-    </details>
-    <div class="chips" id="chips"></div>
-  </div>
-
-  <label>Or upload your own pictures <span class="muted small">(up to {{ max_images }} pictures in total; they take turns on screen)</span>
+  <label>Extra pictures of your own <span class="muted small">(optional)</span> <span class="muted small">(up to {{ max_images }} pictures in total; they take turns on screen)</span>
     <input type="file" name="images" accept="image/*" multiple></label>
 
   <label class="check"><input type="checkbox" name="hold" value="1" checked> Presenter holds the product
     <span class="muted small">(HeyGen makes him holding it; uses a little extra HeyGen credit. If HeyGen can't, the product is shown beside him.)</span></label>
 
+  <div>
+    <label>Presenter <span class="muted small">(Indian-looking, cheapest first; ones marked "check photo" are a guess from the name)</span></label>
+    {% if presenters %}<div class="avatars">
+      {% for a in presenters %}<label class="av">
+        <input type="radio" name="avatar_id" value="{{ a.id }}" {{ 'checked' if a.id == current_avatar or (not current_avatar and loop.first) }}>
+        {% if a.image %}<img src="{{ a.image }}" alt="" loading="lazy">{% else %}<span class="noimg"></span>{% endif %}
+        <span>{{ a.name }}{% if a.guess %}<small class="tag">check photo</small>{% endif %}{% if a.cost %}<small>{{ a.cost }} per Short</small>{% endif %}</span></label>{% endfor %}
+    </div>
+    {% else %}<p class="small muted">{% if presenter.name %}Using <b>{{ presenter.name }}</b>. {% endif %}The presenter list loads from HeyGen; refresh in a minute, or pick on <a href="/videos/setup">Presenter</a>.</p>{% endif %}
+  </div>
+
   <div class="row between">
-    <div class="presenter">{% if presenter.image %}<img src="{{ presenter.image }}" alt="">{% endif %}
-      <span class="small">Presenter: <b>{{ presenter.name or 'Indian male sales presenter (picked automatically)' }}</b> · <a href="/videos/setup">Change</a></span></div>
+    <span class="small muted">Voice: as set on <a href="/videos/setup">Presenter</a>.</span>
     <button class="primary" id="go">Create video</button>
   </div>
 </form>
@@ -59,18 +75,22 @@
     go.disabled = n > max;
   }
   script.addEventListener("input", words); words();
+  document.getElementById("pname").addEventListener("input", e => { e.target.dataset.auto = "0"; });
   const q = document.getElementById("pick-q"), opts = document.querySelectorAll(".picker .opt");
-  q.addEventListener("input", () => { const t = q.value.toLowerCase().trim();
-    opts.forEach(o => { o.style.display = !t || o.dataset.q.includes(t) ? "" : "none"; }); });
+  const cat = document.getElementById("cat"), picker = document.getElementById("picker");
+  function filter() { const t = q.value.toLowerCase().trim(), c = cat.value;
+    opts.forEach(o => { o.style.display = (!t || o.dataset.q.includes(t)) && (!c || o.dataset.cat === c) ? "" : "none"; }); }
+  q.addEventListener("input", filter);
+  cat.addEventListener("change", () => { filter(); picker.open = true; });
   const chips = document.getElementById("chips"), label = document.getElementById("pick-label"), pname = document.getElementById("pname");
   function sync() {
     const on = [...document.querySelectorAll('.picker input[type=checkbox]:checked')];
     chips.innerHTML = "";
     on.forEach(c => { const s = document.createElement("span"); s.textContent = c.dataset.name; chips.appendChild(s); });
-    label.textContent = on.length ? on.length + " selected" : "Select products ({{ products|length }})";
+    label.textContent = on.length === 1 ? on[0].dataset.name : on.length ? on.length + " products chosen" : "Choose product";
   }
   document.querySelectorAll('.picker input[type=checkbox]').forEach(c => c.addEventListener("change", () => {
-    if (c.checked && !pname.value.trim()) pname.value = c.dataset.name;
+    if (c.checked && (!pname.value.trim() || pname.dataset.auto === "1")) { pname.value = c.dataset.name; pname.dataset.auto = "1"; }
     sync();
   }));
   document.getElementById("create").addEventListener("submit", () => { go.disabled = true; go.textContent = "Uploading…"; });
