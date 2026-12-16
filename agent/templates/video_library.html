@@ -1,5 +1,7 @@
 {% extends "base.html" %}{% block title %}Library · Arambhika{% endblock %}{% block body %}
-<div class="row between"><h1>Library</h1><a href="/videos/create"><button class="primary small">Create a video</button></a></div>
+<div class="row between"><h1>Library</h1><div class="row">
+  <form method="post" action="/videos/new"><button class="small">Agent writes a script</button></form>
+  <a href="/videos/create"><button class="primary small">Create a video</button></a></div></div>
 
 {% if lib.making %}<section class="card"><h2>Being made</h2>
   <ul class="steps">{% for v in lib.making %}<li id="v{{ v.id }}"><b>{{ v.product_name or v.title }}</b>

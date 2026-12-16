@@ -202,14 +202,18 @@ async def make_script(product_id: str | None = None) -> int:
     today = datetime.now(config.TZ).date().isoformat()
     with db.connect() as c:
         cur = c.execute(
-            "INSERT INTO videos(day,product_id,product_name,title,script,description,tags,status,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO videos(day,product_id,product_name,title,script,description,tags,status,source,product_ids,"
+            "hold,images,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            # Same look as the Create page: product pictures, presenter holding the product, logo and contact.
             (today, product["id"], product["name"], data["title"], data["script"], data["description"],
-             json.dumps(data["tags"]), "script_ready", db.iso(), db.iso()))
+             json.dumps(data["tags"]), "script_ready", "custom", json.dumps([product["id"]]), "yes", "[]",
+             db.iso(), db.iso()))
         vid = cur.lastrowid
     db.log("video", f"Script ready: {data['title']}")
     if s["video_mode"] == "auto":
-        await render(vid)
+        from . import studio
+        update(vid, status="making")
+        await studio.make(vid)
     else:
         db.notify("approval", f"Video script ready for approval: {data['title']}", f"/videos/library#v{vid}")
     return vid

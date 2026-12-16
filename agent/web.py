@@ -739,8 +739,12 @@ async def video_script(vid: int, title: str = Form(...), script: str = Form(...)
     if action == "render":
         if not config.is_set("HEYGEN_API_KEY"):
             return back(f"/videos/library#v{vid}", "HeyGen key missing (Keys page)")
-        video.update(vid, status="rendering", error="")
-        _spawn(video.render(vid))
+        if (v["source"] or "") == "custom":   # product pictures, presenter holding it, logo, price
+            video.update(vid, status="making", error="")
+            _spawn(studio.make(vid))
+        else:
+            video.update(vid, status="rendering", error="")
+            _spawn(video.render(vid))
         return back(f"/videos/library#v{vid}", "Sent to HeyGen. The video shows up here when ready (usually 3 to 10 minutes).")
     return back(f"/videos/library#v{vid}", "Saved")
 

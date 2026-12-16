@@ -46,6 +46,9 @@ CREATE INDEX IF NOT EXISTS idx_video_posts ON video_posts(status, post_at);
 def init() -> None:
     with db.connect() as c:
         c.executescript(SCHEMA)
+        # Daily scripts waiting from before the Create page: give them the same product layout.
+        c.execute("UPDATE videos SET source='custom', hold='yes', images='[]', product_ids=json_array(product_id) "
+                  "WHERE status='script_ready' AND COALESCE(source,'')='' AND COALESCE(product_id,'')!=''")
 
 
 # ---------- Create ----------
@@ -222,7 +225,8 @@ async def make(vid: int) -> None:
             note = f"Your script had {before} words, shortened to {video.word_count(script)} to stay under 30 seconds."
         if not script:
             raise RuntimeError("No script")
-        video.update(vid, script=script, description=default_description(v["product_name"], script), error=note)
+        video.update(vid, script=script, error=note,
+                     description=(v["description"] or "").strip() or default_description(v["product_name"], script))
         await video.ensure_presenter()
         s = dict(db.all_settings())
         look = ""
