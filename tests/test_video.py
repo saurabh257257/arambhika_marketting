@@ -54,6 +54,8 @@ def test_video_flow(monkeypatch, claude):
     vid = asyncio.run(video.make_script())
     assert video.get(vid)["status"] == "script_ready"
     assert video.get(vid)["product_id"] == "p1"
+    assert video.get(vid)["source"] == "custom" and video.get(vid)["hold"] == "yes"   # daily scripts get the product layout
+    video.update(vid, source="")   # here: the plain HeyGen path
     # the agent saw the product details from its tool call
     assert "Nickel Strip 0.15mm" in json.dumps(fake.requests[1]["messages"][-1]["content"])
     asyncio.run(video.render(vid))
