@@ -37,7 +37,7 @@
 {% if flash %}<div class="banner">{{ flash }}</div>{% endif %}
 <main>{% block body %}{% endblock %}</main>
 <footer>Version {{ version }} · Replies to: {{ 'everyone' if settings.audience == 'everyone' else 'test numbers only' }}
-  <form method="post" action="/logout" class="inline"><button class="link">Log out</button></form></footer>
+  {% if settings.login_required %}<form method="post" action="/logout" class="inline"><button class="link">Log out</button></form>{% endif %}</footer>
 <script src="/static/app.js?v={{ version }}"></script>
 </body>
 </html>

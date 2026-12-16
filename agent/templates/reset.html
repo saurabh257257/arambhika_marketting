@@ -1,0 +1,15 @@
+{% extends "auth_base.html" %}{% block body %}
+<h2>Forgot password</h2>
+<ol>
+  <li>From <b>your own WhatsApp</b>, send the word <b>RESET</b> to {{ phone }}.</li>
+  <li>You get an 8-digit code back in a few seconds. It works once, for 15 minutes.</li>
+  <li>Type the code here and choose a new password.</li>
+</ol>
+{% if not has_owner %}<p class="error">The server does not know your WhatsApp number yet, so no code can be sent. You can still use your first-time setup code below.</p>{% endif %}
+<form method="post" action="/reset">
+  <label>Code from WhatsApp (or your setup code) <input name="code" required autocomplete="one-time-code" inputmode="text" autofocus></label>
+  <label>New password (10+ characters) <input type="password" name="password" minlength="10" autocomplete="new-password" required></label>
+  <label>Same password again <input type="password" name="password2" minlength="10" autocomplete="new-password" required></label>
+  <button class="primary">Save new password</button>
+</form>
+<p><a href="/login">Back to log in</a></p>{% endblock %}

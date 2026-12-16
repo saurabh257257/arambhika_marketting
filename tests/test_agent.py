@@ -26,7 +26,6 @@ def test_signature():
     assert not whatsapp.valid_signature(body, None)
 
 
-def test_parse_keeps_messages_for_other_number_ids():
     # Meta's newer account model can deliver our own business number under a second id; never drop those.
     p = payload()
     p["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] = "222"
@@ -144,6 +143,45 @@ def test_dashboard_login_flow(monkeypatch):
         assert client.post("/login", data={"password": "abcdefghij"}).status_code == 200
 
 
+def test_dashboard_opens_without_password_by_default():
+    from agent import web
+    assert db.DEFAULT_SETTINGS["login_required"] is False
+    db.set_setting("login_required", False)
+    config.set_values({"HEYGEN_API_KEY": "hg-secret-value"})
+    with TestClient(web.app, base_url="https://testserver") as client:
+        for page in ["/chats", "/kb", "/settings", "/keys", "/youtube"]:
+            assert client.get(page, follow_redirects=False).status_code == 200, page
+        assert client.get("/login", follow_redirects=False).headers["location"] == "/"
+        assert client.get("/setup", follow_redirects=False).headers["location"] == "/"
+        keys = client.get("/keys").text
+        assert "hg-secret-value" not in keys and "sk-test" not in keys
+        assert "Log out" not in client.get("/chats").text
+        # Meta webhook still needs a valid signature with the password off
+        assert client.post("/webhook/whatsapp", content=json.dumps(payload()).encode()).status_code == 401
+
+
+def test_password_can_be_turned_back_on_and_off():
+    from agent import web
+    db.set_setting("login_required", False)
+    with TestClient(web.app, base_url="https://testserver") as client:
+        r = client.post("/settings/login", data={"on": "1", "password": "short", "password2": "short"})
+        assert "10+" in r.text and not auth.login_required()
+        r = client.post("/settings/login", data={"on": "1", "password": "abcdefghij", "password2": "abcdefghij"})
+        assert auth.login_required() and client.get("/kb", follow_redirects=False).status_code == 200
+        client.cookies.clear()
+        assert client.get("/kb", follow_redirects=False).headers["location"] == "/login"
+        assert client.post("/settings/login", data={"on": "0"}, follow_redirects=False).headers["location"] == "/login"
+        assert auth.login_required()
+        client.post("/login", data={"password": "abcdefghij"})
+        client.post("/settings/login", data={"on": "0"})
+        assert not auth.login_required()
+        client.cookies.clear()
+        assert client.get("/kb", follow_redirects=False).status_code == 200
+        # Turning it on again with the old password saved needs no new one
+        client.post("/settings/login", data={"on": "1"})
+        assert auth.login_required() and auth.check_secret("abcdefghij", db.get_setting("password_hash"))
+
+
 def test_webhook_requires_signature(monkeypatch):
     from agent import web
     seen = []
@@ -194,3 +232,49 @@ def test_unverified_price_is_not_sent(monkeypatch):
     db.set_setting("allowlist", ["919999900001"])
     run(replies.handle_inbound(whatsapp.parse(payload(wa_id="pr1"))[0]))
     assert sent == [replies.SAFE_PRICE_REPLY]
+
+
+def test_password_reset_by_whatsapp(monkeypatch):
+    import re
+    from agent import web
+    db.set_setting("password_hash", auth.hash_secret("old-password-1"))
+    db.set_setting("allowlist", ["919999900001"])
+    sent = []
+
+    async def fake_send(phone, text):
+        sent.append((phone, text))
+        return True, "wamid.out", ""
+    monkeypatch.setattr(whatsapp, "send_text", fake_send)
+    monkeypatch.setattr(whatsapp, "mark_read", lambda wa_id: asyncio.sleep(0))
+
+    # A stranger sending RESET gets no code.
+    run(replies.handle_inbound(whatsapp.parse(payload(text="reset", wa_id="r0", sender="918888800002"))[0]))
+    assert not any("reset code" in t for _, t in sent)
+
+    run(replies.handle_inbound(whatsapp.parse(payload(text="RESET", wa_id="r1"))[0]))
+    assert len(sent) == 1 and sent[0][0] == "919999900001"
+    code = re.search(r"\*(\d{8})\*", sent[0][1]).group(1)
+    assert db.get_setting("owner_phone") == "919999900001"
+    run(replies.handle_inbound(whatsapp.parse(payload(text="RESET", wa_id="r2"))[0]))
+    assert len(sent) == 1  # no second code within a minute
+
+    with TestClient(web.app, base_url="https://testserver") as client:
+        assert "Forgot password" in client.get("/login").text
+        assert client.get("/reset").status_code == 200
+        r = client.post("/reset", data={"code": "00000000", "password": "new-password-1", "password2": "new-password-1"})
+        assert r.status_code == 400
+        r = client.post("/reset", data={"code": code, "password": "new-password-1", "password2": "new-password-1"})
+        assert r.status_code == 200 and "New password saved" in r.text
+        client.cookies.clear()
+        # The code works only once.
+        r = client.post("/reset", data={"code": code, "password": "other-password", "password2": "other-password"})
+        assert r.status_code == 400
+        assert client.post("/login", data={"password": "old-password-1"}).status_code == 401
+        assert client.post("/login", data={"password": "new-password-1"}).status_code == 200
+
+
+def test_reset_code_dies_after_wrong_tries():
+    code = auth.new_reset_code()
+    for _ in range(auth.RESET_MAX_TRIES):
+        assert not auth.use_reset_code("12345678" if code != "12345678" else "87654321")
+    assert not auth.use_reset_code(code)

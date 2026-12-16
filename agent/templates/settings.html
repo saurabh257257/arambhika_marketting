@@ -14,6 +14,7 @@
     <option value="allowlist" {{ 'selected' if settings.audience == 'allowlist' }}>Only the test numbers below</option>
     <option value="everyone" {{ 'selected' if settings.audience == 'everyone' }}>Everyone who messages us</option></select></label>
   <label>Test numbers (one per line, with country code, e.g. 919876543210) <textarea name="allowlist" rows="3">{{ settings.allowlist|join('\n') }}</textarea></label>
+  <label>Your own WhatsApp number (for "Forgot password": send RESET from it to get a code) <input name="owner_phone" value="{{ owner_phone }}" placeholder="919876543210"></label>
   <div class="grid2">
   <label>Max replies per number per day <input type="number" name="max_replies_per_number_per_day" value="{{ settings.max_replies_per_number_per_day }}" min="0"></label>
   <label>Max messages per day (all) <input type="number" name="max_sends_per_day" value="{{ settings.max_sends_per_day }}" min="0"></label>
@@ -27,10 +28,27 @@
   </div>
   <button class="primary">Save settings</button>
 </form>
+<form method="post" action="/settings/login" class="card">
+  <h2>Dashboard password</h2>
+  {% if settings.login_required %}
+  <p>Password is <b>on</b>. The dashboard asks for it before opening.</p>
+  <input type="hidden" name="on" value="0">
+  <button onclick="return confirm('Turn the password off? Anyone with the link can then see chats, change keys and post videos.')">Turn password off</button>
+  {% else %}
+  <p>Password is <b>off</b>. Anyone with this link can open the dashboard, see chats and change settings. Saved keys are never shown.</p>
+  <input type="hidden" name="on" value="1">
+  {% if settings.password_hash %}<p class="muted">Leave blank to use your old password, or type a new one.</p>{% endif %}
+  <input type="password" name="password" placeholder="Password (10+)" minlength="10" {{ '' if settings.password_hash else 'required' }}>
+  <input type="password" name="password2" placeholder="Password again" minlength="10" {{ '' if settings.password_hash else 'required' }}>
+  <button>Turn password on</button>
+  {% endif %}
+</form>
+{% if settings.login_required %}
 <form method="post" action="/settings/password" class="card">
   <h2>Change password</h2>
   <input type="password" name="current" placeholder="Current password" required>
   <input type="password" name="password" placeholder="New password (10+)" minlength="10" required>
   <input type="password" name="password2" placeholder="New password again" minlength="10" required>
   <button>Change password</button>
-</form>{% endblock %}
+</form>
+{% endif %}{% endblock %}
