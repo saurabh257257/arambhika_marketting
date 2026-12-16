@@ -23,7 +23,7 @@ from . import auth, brain, config, core, db, guard, jobs, tools, library, replie
 log = logging.getLogger("agent")
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=HERE / "templates")
-PUBLIC = ("/login", "/setup", "/health", "/webhook/", "/static/", "/favicon.ico")
+PUBLIC = ("/login", "/reset", "/setup", "/health", "/webhook/", "/static/", "/favicon.ico")
 _bg: set[asyncio.Task] = set()
 
 
@@ -327,6 +327,39 @@ async def login_submit(request: Request, password: str = Form(...)):
         db.log("security", f"Failed login from {ip}")
         return templates.TemplateResponse(request, "login.html", {"error": "Wrong password."}, status_code=401)
     resp = RedirectResponse("/", status_code=303)
+    resp.set_cookie(auth.COOKIE, auth.make_session(), max_age=auth.MAX_AGE, httponly=True,
+                    secure=request.url.scheme == "https", samesite="lax")
+    return resp
+
+
+@app.get("/reset", response_class=HTMLResponse)
+async def reset_page(request: Request):
+    if not db.get_setting("password_hash"):
+        return RedirectResponse("/setup", status_code=303)
+    return templates.TemplateResponse(request, "reset.html", {"error": "", "phone": db.get_setting("ad_phone"),
+                                                               "has_owner": bool(auth.owner_phone())})
+
+
+@app.post("/reset")
+async def reset_submit(request: Request, code: str = Form(...), password: str = Form(...), password2: str = Form(...)):
+    ip = request.client.host if request.client else "?"
+    error = ""
+    if auth.locked_out(ip):
+        error = "Too many tries. Wait 15 minutes."
+    elif len(password) < 10 or password != password2:
+        error = "Password must be at least 10 characters and both boxes must match."
+    elif not (auth.use_reset_code(code) or auth.setup_code_ok(code)):
+        auth.record_failure(ip)
+        db.log("security", f"Wrong password reset code from {ip}")
+        error = "That code is wrong or too old. Send RESET on WhatsApp again for a new one."
+    if error:
+        return templates.TemplateResponse(request, "reset.html", {"error": error, "phone": db.get_setting("ad_phone"),
+                                                                   "has_owner": bool(auth.owner_phone())},
+                                          status_code=400)
+    db.set_setting("password_hash", auth.hash_secret(password))
+    db.log("security", f"Dashboard password was reset from {ip}")
+    db.notify("alert", "Your dashboard password was reset. If this was not you, reset it again now.", "/settings")
+    resp = back("/", "New password saved. You are logged in.")
     resp.set_cookie(auth.COOKIE, auth.make_session(), max_age=auth.MAX_AGE, httponly=True,
                     secure=request.url.scheme == "https", samesite="lax")
     return resp
@@ -967,7 +1000,7 @@ async def activity(request: Request, kind: str = ""):
 
 @app.get("/settings", response_class=HTMLResponse)
 async def settings_page(request: Request):
-    return render(request, "settings.html")
+    return render(request, "settings.html", owner_phone=auth.owner_phone())
 
 
 @app.post("/settings")
@@ -975,7 +1008,8 @@ async def settings_save(audience: str = Form(...), allowlist: str = Form(""),
                         max_replies_per_number_per_day: int = Form(...), max_sends_per_day: int = Form(...),
                         hot_lead_score: int = Form(...), reply_model: str = Form(...), reply_effort: str = Form(...),
                         store_product_url: str = Form(...), claude_monthly_budget_usd: float = Form(30),
-                        learn_daily: str = Form("1"), learn_time: str = Form("21:00")):
+                        learn_daily: str = Form("1"), learn_time: str = Form("21:00"),
+                        owner_phone: str | None = Form(None)):
     numbers = [guard.normalize_phone(x) for x in allowlist.replace(",", "\n").splitlines() if x.strip()]
     values = {
         "audience": audience if audience in ("allowlist", "everyone") else "allowlist",
@@ -990,6 +1024,8 @@ async def settings_save(audience: str = Form(...), allowlist: str = Form(""),
         "learn_daily": learn_daily == "1",
         "learn_time": learn_time if len(learn_time) == 5 else "21:00",
     }
+    if owner_phone is not None:
+        values["owner_phone"] = guard.normalize_phone(owner_phone)
     for k, v in values.items():
         db.set_setting(k, v)
     db.log("system", f"Settings saved: audience={values['audience']}, {len(numbers)} test numbers")

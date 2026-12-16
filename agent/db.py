@@ -107,6 +107,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ad_website": "www.arambhika.com",
     "youtube_privacy": "public",
     "password_hash": "",
+    "owner_phone": "",              # owner's own WhatsApp; RESET from it sends a dashboard reset code
+    "password_reset": {},
     "claude_monthly_budget_usd": 30,   # the agent stops calling Claude when this month's spend reaches it
     "agent_max_steps": 8,             # most tool steps for one WhatsApp reply
     "learn_daily": True,              # nightly review of chats that suggests new knowledge
