@@ -14,6 +14,7 @@
     <option value="allowlist" {{ 'selected' if settings.audience == 'allowlist' }}>Only the test numbers below</option>
     <option value="everyone" {{ 'selected' if settings.audience == 'everyone' }}>Everyone who messages us</option></select></label>
   <label>Test numbers (one per line, with country code, e.g. 919876543210) <textarea name="allowlist" rows="3">{{ settings.allowlist|join('\n') }}</textarea></label>
+  <label>Your own WhatsApp number (for "Forgot password": send RESET from it to get a code) <input name="owner_phone" value="{{ owner_phone }}" placeholder="919876543210"></label>
   <div class="grid2">
   <label>Max replies per number per day <input type="number" name="max_replies_per_number_per_day" value="{{ settings.max_replies_per_number_per_day }}" min="0"></label>
   <label>Max messages per day (all) <input type="number" name="max_sends_per_day" value="{{ settings.max_sends_per_day }}" min="0"></label>

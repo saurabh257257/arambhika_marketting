@@ -1,4 +1,4 @@
-"""Single-owner login: scrypt password hash, signed session cookie, simple lockout."""
+"""Single-owner login: scrypt password hash, signed session cookie, simple lockout, WhatsApp password reset."""
 from __future__ import annotations
 
 import hashlib
@@ -63,3 +63,50 @@ def locked_out(ip: str) -> bool:
 
 def record_failure(ip: str) -> None:
     _failures.setdefault(ip, []).append(time.time())
+
+
+# ---------- forgotten password: one-time code sent to the owner's own WhatsApp ----------
+
+RESET_WORDS = {"reset", "reset password", "password reset", "forgot password"}
+RESET_VALID_SECONDS = 15 * 60
+RESET_MIN_GAP_SECONDS = 60
+RESET_MAX_TRIES = 5
+
+
+def is_reset_request(text: str) -> bool:
+    return " ".join((text or "").lower().split()) in RESET_WORDS
+
+
+def owner_phone() -> str:
+    """The owner's WhatsApp number: the saved one, else the only test number while replies go to one number."""
+    from .guard import normalize_phone
+    saved = normalize_phone(db.get_setting("owner_phone") or "")
+    if saved:
+        return saved
+    numbers = {normalize_phone(p) for p in (db.get_setting("allowlist") or []) if normalize_phone(p)}
+    return numbers.pop() if len(numbers) == 1 else ""
+
+
+def new_reset_code() -> str | None:
+    """Make and store a fresh 8-digit reset code; None if one was made under a minute ago."""
+    old = db.get_setting("password_reset") or {}
+    if old.get("made", 0) > time.time() - RESET_MIN_GAP_SECONDS:
+        return None
+    code = f"{secrets.randbelow(10**8):08d}"
+    db.set_setting("password_reset", {"hash": hash_secret(code), "made": time.time(),
+                                      "expires": time.time() + RESET_VALID_SECONDS, "tries": 0})
+    return code
+
+
+def use_reset_code(code: str) -> bool:
+    """True once for a right, unexpired code; wrong tries count and the code dies after a few."""
+    code = "".join(ch for ch in (code or "") if ch.isdigit())
+    r = db.get_setting("password_reset") or {}
+    if not r.get("hash") or r.get("expires", 0) < time.time() or r.get("tries", 0) >= RESET_MAX_TRIES:
+        return False
+    if check_secret(code, r["hash"]):
+        db.set_setting("password_reset", {"made": r.get("made", 0)})
+        return True
+    r["tries"] = r.get("tries", 0) + 1
+    db.set_setting("password_reset", r)
+    return False

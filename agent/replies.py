@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from . import brain, core, db, guard, tools, whatsapp
+from . import auth, brain, core, db, guard, tools, whatsapp
 
 log = logging.getLogger("agent.replies")
 DEBOUNCE_SECONDS = 6.0  # wait for a burst of messages, then answer them all in one reply
@@ -19,6 +19,9 @@ async def handle_inbound(msg: whatsapp.Inbound) -> None:
     mid = db.add_message(phone, "in", msg.text, "received", "customer", wa_id=msg.wa_id, kind=msg.kind)
     if mid is None:
         return  # duplicate delivery
+    if auth.is_reset_request(msg.text) and phone == auth.owner_phone():
+        await send_reset_code(phone)
+        return
     db.log("whatsapp", f"From {phone}: {msg.text[:200]}")
     await whatsapp.mark_read(msg.wa_id)
 
@@ -41,6 +44,23 @@ async def handle_inbound(msg: whatsapp.Inbound) -> None:
     if db.latest_inbound_id(phone) != mid:
         return  # a newer message arrived; that one will answer everything
     await respond(phone)
+
+
+async def send_reset_code(phone: str) -> None:
+    """The owner forgot the dashboard password and sent RESET from their own WhatsApp."""
+    code = auth.new_reset_code()
+    if code is None:
+        db.log("security", "Password reset asked again within a minute; no new code sent")
+        return
+    text = (f"Arambhika dashboard reset code: *{code}*\n\nIt works once, for 15 minutes. "
+            "Open the dashboard, tap 'Forgot password?', type this code and your new password.\n"
+            "If you did not ask for this, ignore it.")
+    ok, _, err = await whatsapp.send_text(phone, text)
+    if ok and not db.get_setting("owner_phone"):
+        db.set_setting("owner_phone", phone)  # remember it, so RESET keeps working after more test numbers are added
+    db.add_message(phone, "out", "Dashboard reset code sent (hidden here)", "sent" if ok else "failed", "system")
+    db.log("security", "Password reset code sent to the owner's WhatsApp" if ok
+           else f"Could not send password reset code: {err}")
 
 
 import re as _re
