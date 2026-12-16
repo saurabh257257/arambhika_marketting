@@ -44,7 +44,7 @@ def test_product_notes_and_files():
         login(client)
         add_product()
         page = client.get("/kb/products").text
-        assert "Nickel Strip 8x0.30" in page and "https://www.arambhika.com/zimg/4027/NPT4%20Image.jpeg" in page
+        assert "Nickel Strip 8x0.30" in page and "/thumb/product/p1?v=" in page   # small cached picture
         client.post("/kb/products/p1/notes", data={"notes": "Minimum order 1 kg"})
         r = client.post("/kb/products/p1/files", data={"label": "Datasheet"},
                         files={"file": ("spec.pdf", b"%PDF-1.4 test", "application/pdf")})
@@ -81,3 +81,29 @@ def test_youtube_page_shows_schedule():
         assert "Cell holder" not in page and "shorts/abc123" in page   # no daily scripts in the Library
         page = client.get("/videos/schedule").text
         assert "42 views" in page and "shorts/abc123" in page
+
+
+def test_product_thumbnail_is_small_and_cached(monkeypatch):
+    import io
+    from PIL import Image
+    from agent import thumbs
+    big = io.BytesIO()
+    Image.new("RGB", (2000, 1500), (200, 30, 30)).save(big, "JPEG")
+    calls = []
+
+    async def download(url):
+        calls.append(url)
+        return big.getvalue()
+    monkeypatch.setattr(thumbs, "_download", download)
+    with TestClient(web.app, base_url="https://testserver") as client:
+        login(client)
+        add_product()
+        r = client.get("/thumb/product/p1")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+        assert "max-age" in r.headers["cache-control"]
+        assert max(Image.open(io.BytesIO(r.content)).size) <= thumbs.SIZE
+        assert len(r.content) < len(big.getvalue()) / 5
+        assert client.get("/thumb/product/p1").content == r.content
+        assert calls == ["https://www.arambhika.com/zimg/4027/NPT4%20Image.jpeg"]   # downloaded once
+        assert client.get("/thumb/product/nope").status_code == 404
+        assert client.get("/thumb/avatar/nope").status_code == 404

@@ -45,7 +45,7 @@ def test_create_page_lists_products_and_brand(monkeypatch):
         return {"ok": True, "problems": [], "channel": {"title": "Arambhika", "subscribers": "12"}}
     monkeypatch.setattr(video, "quota", quota)
     monkeypatch.setattr(youtube, "status", status)
-    web._quota_cache.clear()
+    web._fast_cache.clear()
 
     async def choices(force=False):
         return ([{"id": "a_rahul", "name": "Rahul Business", "gender": "male", "image": "https://img/r.jpg", "tags": [],
@@ -55,7 +55,7 @@ def test_create_page_lists_products_and_brand(monkeypatch):
         client.post("/login", data={"password": "abcdefghij"})
         page = client.get("/videos/create").text
         assert "/static/brand/logo.png" in page and "www.arambhika.com" in page
-        assert 'name="product_ids" value="p1"' in page and "Cell Holder 18650" in page and "/zimg/doc1/n.jpg" in page
+        assert 'name="product_ids" value="p1"' in page and "Cell Holder 18650" in page and "/thumb/product/p1?v=" in page
         assert 'value="a_rahul"' in page and "Rahul Business" in page and '<option value="holders">Holders' in page
         assert 'data-cat="nickel"' in page
         for field in ('name="avatar_id"', 'name="name"', 'name="price"', 'name="script"', 'name="images"', 'name="hold"'):
@@ -195,3 +195,51 @@ def test_waiting_daily_scripts_removed_once():
     db.set_setting("video_daily", True)   # he can turn it back on; not undone again
     studio.init()
     assert db.get_setting("video_daily") is True
+
+
+def test_slow_heygen_never_blocks_pages_and_lists_survive_restart(monkeypatch):
+    import time
+    from agent import web
+    _setup()
+    calls = []
+
+    async def slow_choices(force=False):
+        calls.append(force)
+        await asyncio.sleep(30)
+        return ([], [])
+    monkeypatch.setattr(video, "heygen_choices", slow_choices)
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        t = time.perf_counter()
+        assert client.get("/videos/create").status_code == 200
+        assert client.get("/videos/setup").status_code == 200
+        assert time.perf_counter() - t < 12        # each waits at most a few seconds, not for HeyGen
+        assert len(calls) == 1                     # one background fetch, shared by both pages
+    # A saved copy from the last run shows at once, with no HeyGen call at all.
+    looks = [{"id": "a_saved", "name": "Saved Presenter", "gender": "male", "image": "https://img/s.jpg", "tags": [],
+              "fit": 6, "cost_rank": 0, "cost": "about $0.50", "voice_name": ""}]
+    video._save_choices(looks, [])
+    video._choices_cache.clear()
+    web._running.clear()
+    calls.clear()
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        t = time.perf_counter()
+        page = client.get("/videos/create").text
+        assert time.perf_counter() - t < 2
+        assert "Saved Presenter" in page and "/thumb/avatar/a_saved" in page
+        assert calls == []
+
+
+def test_library_uses_small_posters_not_whole_videos(tmp_path):
+    from agent import thumbs, web
+    _setup()
+    mp4 = tmp_path / "v.mp4"
+    subprocess.run([adstyle.ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "color=c=red:s=720x1280:d=2", "-pix_fmt", "yuv420p", "-y", str(mp4)], check=True)
+    out = asyncio.run(thumbs.poster(mp4))
+    assert out and out.exists() and max(Image.open(out).size) <= thumbs.SIZE * 4
+    assert asyncio.run(thumbs.poster(mp4)) == out      # made once, then reused
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        assert client.get("/videos/999/poster.jpg").status_code == 404

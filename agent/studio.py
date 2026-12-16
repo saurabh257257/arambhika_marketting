@@ -168,8 +168,8 @@ def _heygen_error(r: httpx.Response) -> str:
 async def holding_look(vid: int, base_look: str, pictures: list[bytes], name: str) -> str:
     """Ask HeyGen for a look of the chosen presenter holding the product (prompt avatar with the product pictures
     as reference). Waits until it is ready. Returns the new look id."""
-    refs = [{"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(_as_jpeg(p, 1024)).decode()}
-            for p in pictures[:3]]
+    refs = [{"type": "base64", "media_type": "image/jpeg",
+             "data": base64.b64encode(await asyncio.to_thread(_as_jpeg, p, 1024)).decode()} for p in pictures[:3]]
     body = {"type": "prompt", "name": f"Arambhika {vid} holding {name}"[:90], "avatar_id": base_look,
             "aspect_ratio": "9:16", "reference_images": refs,
             "prompt": ("The same Indian man as the reference avatar, same face, hair and clothes, a friendly sales "
@@ -213,7 +213,7 @@ async def make(vid: int) -> None:
             for data in await _product_pictures(products, room):
                 try:
                     n = f"p{len(got) + 1}.jpg"
-                    (d / n).write_bytes(_as_jpeg(data))
+                    (d / n).write_bytes(await asyncio.to_thread(_as_jpeg, data))
                     got.append(n)
                 except Exception as e:
                     log.warning("product picture unusable: %s", e)
@@ -288,11 +288,12 @@ def products_for_picker() -> list[dict]:
     with db.connect() as c:
         rows = [dict(r) for r in c.execute(
             "SELECT * FROM products WHERE (status='active' OR status='') AND name!='' ORDER BY category, name")]
+    extra = library.extras([r["id"] for r in rows])   # one query for all files, not one per product
     out = []
     for r in rows:
-        files = [f for f in library.list_files(r["id"]) if f["mime"].startswith("image/")]
-        pic = library.picture_url(r, files)
-        out.append({"id": r["id"], "name": r["name"], "category": r["category"] or "", "pic": pic})
+        pic = library.picture_url(r, extra.get(r["id"], {}).get("files"))
+        out.append({"id": r["id"], "name": r["name"], "category": r["category"] or "", "pic": library.thumb_url(r["id"], pic),
+                    "full": pic})
     return out
 
 

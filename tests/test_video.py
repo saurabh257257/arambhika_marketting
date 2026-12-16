@@ -214,7 +214,7 @@ def test_youtube_pages(monkeypatch):
     monkeypatch.setattr(youtube, "reply", reply)
     monkeypatch.setattr(video, "quota", quota)
     monkeypatch.setattr(jobs, "comment_reply", draft)
-    web._quota_cache.clear()
+    web._fast_cache.clear()
     with db.connect() as c:
         c.execute("INSERT INTO videos(day,title,script,description,tags,status,video_url,heygen_id,created_at,updated_at) "
                   "VALUES('2026-12-14','Nickel strip #Shorts','Hello there','Desc','[\"nickel\"]','ready',"

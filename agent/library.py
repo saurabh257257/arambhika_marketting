@@ -88,6 +88,14 @@ def picture_url(p: Any, files: list[dict] | None = None) -> str:
     return ""
 
 
+def thumb_url(product_id: str, picture: str) -> str:
+    """Small cached copy of a product picture (see thumbs.py); the picture address is in it so a new photo shows."""
+    if not picture:
+        return ""
+    import hashlib
+    return f"/thumb/product/{quote(product_id, safe='')}?v={hashlib.sha1(picture.encode()).hexdigest()[:8]}"
+
+
 def _get(row: Any, key: str) -> str:
     try:
         return row[key] or ""

@@ -773,7 +773,7 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
     Cached for an hour because the lists are large and rarely change.
     """
     cached = _choices_cache.get("data")
-    if cached and not force and (db.now() - _choices_cache["at"]).total_seconds() < 3600:
+    if cached and not force and (db.now() - _choices_cache["at"]).total_seconds() < 6 * 3600:
         return cached
     async with httpx.AsyncClient(timeout=30) as client:
         raw_looks = await _pages(client, "/v3/avatars/looks", {"limit": 50}, 100)
@@ -830,7 +830,41 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
     avatars.sort(key=lambda x: (x["cost_rank"], -x["fit"], x["name"].lower()))
     voices.sort(key=lambda x: (-x["fit"], x["language"].lower(), x["name"].lower()))
     _choices_cache.update(data=(avatars, voices), at=db.now())
+    _save_choices(avatars, voices)
     return avatars, voices
+
+
+def _choices_file() -> Path:
+    return config.DATA_DIR / "heygen_choices.json"
+
+
+def _save_choices(avatars: list[dict], voices: list[dict]) -> None:
+    """Keep the lists on disk so they show at once after a restart (every update restarts the agent)."""
+    try:
+        f = _choices_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"at": db.iso(), "avatars": avatars, "voices": voices}, ensure_ascii=False))
+        tmp.replace(f)
+    except OSError as e:
+        log.warning("could not save HeyGen lists: %s", e)
+
+
+def load_saved_choices() -> bool:
+    """Fill the in-memory cache from disk at start. Returns True when there was a saved copy."""
+    try:
+        data = json.loads(_choices_file().read_text())
+        _choices_cache.update(data=(data["avatars"], data["voices"]), at=datetime.fromisoformat(data["at"]))
+        return True
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def choices_age() -> float | None:
+    """Seconds since the cached HeyGen lists were loaded, or None when there are none."""
+    if not _choices_cache.get("data"):
+        return None
+    return (db.now() - _choices_cache["at"]).total_seconds()
 
 
 PICK_MAX = 10

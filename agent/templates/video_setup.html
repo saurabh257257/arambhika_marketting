@@ -7,6 +7,7 @@
 <div class="card">
   <h2>Video settings</h2>
   {% if err %}<p class="error">HeyGen: {{ err }}</p>{% endif %}
+  {% if reloading %}<p class="muted small">⏳ Reloading the presenter and voice lists from HeyGen in the background. Refresh in a minute or two.</p>{% endif %}
   <p class="muted small">Now using:
     <b>{{ cur_av.name if cur_av else (settings.heygen_avatar_id or 'no presenter chosen') }}</b> with voice
     <b>{{ cur_vo.name if cur_vo else (settings.heygen_voice_id or 'none chosen') }}</b>.
@@ -41,7 +42,7 @@
     <div class="pick-card" data-gender="{{ a.gender }}" data-suggested="{{ 1 if a.suggested else 0 }}" data-name="{{ a.name|lower }}">
       <label>
         <input type="radio" name="heygen_avatar_id" value="{{ a.id }}" {{ 'checked' if settings.heygen_avatar_id == a.id }}>
-        <span class="thumb">{% if a.image %}<img src="{{ a.image }}" alt="" loading="lazy">{% endif %}</span>
+        <span class="thumb">{% if a.image %}<img src="/thumb/avatar/{{ a.id|urlencode }}" alt="" loading="lazy">{% endif %}</span>
         <span class="small"><b>{{ a.name }}</b><br>
           {% if a.current %}<span class="tag">Now using</span> {% endif %}
           <span class="tag {{ 'ok' if a.cheap else 'warn' }}" title="{{ a.engine_note }}">{{ a.cost }} per Short{% if a.best_engine %} · {{ engine_names.get(a.best_engine, a.best_engine) }}{% endif %}</span>

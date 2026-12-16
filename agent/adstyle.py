@@ -551,7 +551,7 @@ def build(plan: Plan, video: Path, work: Path, out: Path) -> list[str]:
 
 
 async def render(plan: Plan, video: Path, work: Path, out: Path, timeout: int = 900) -> None:
-    cmd = build(plan, video, work, out)
+    cmd = await asyncio.to_thread(build, plan, video, work, out)   # drawing layers is slow; keep pages responsive
     nice = shutil.which("nice")
     if nice:   # keep the dashboard and WhatsApp replies quick while the video encodes
         cmd = [nice, "-n", "10", *cmd]

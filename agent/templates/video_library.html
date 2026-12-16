@@ -11,7 +11,7 @@
 {% for v in lib.done %}{% set posts = lib.posts.get(v.id, []) %}
   <div class="vcard" id="v{{ v.id }}">
     {% if v.status == 'failed' and not v.video_url %}<div class="ph"><span><b>Could not make it</b><br>{{ (v.error or '')[:240] }}</span></div>
-    {% else %}<video src="/videos/{{ v.id }}/file.mp4" controls playsinline preload="metadata"></video>{% endif %}
+    {% else %}<video src="/videos/{{ v.id }}/file.mp4" poster="/videos/{{ v.id }}/poster.jpg" controls playsinline preload="none"></video>{% endif %}
     <div class="t">{{ v.product_name or v.title }}</div>
     <div class="muted small">{{ v.day }}{% if v.price %} · {{ v.price }}{% endif %}{% if v.status == 'published' and v.youtube_id %} · <a href="https://youtube.com/shorts/{{ v.youtube_id }}" target="_blank" rel="noopener">On YouTube</a>{% endif %}</div>
     {% if posts %}<div>{% for p in posts %}<span class="badge {{ 'yt' if p.platform == 'youtube' else 'ig' }}">{{ 'YouTube' if p.platform == 'youtube' else 'Instagram' }} {{ p.post_at|local }}{% if p.status != 'scheduled' %} · {{ p.status }}{% endif %}</span>{% endfor %}</div>{% endif %}

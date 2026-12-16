@@ -25,6 +25,10 @@ def isolated(tmp_path, monkeypatch):
     library.init()
     core.init()
     tools.init()
+    from agent import video, web
+    video._choices_cache.clear()
+    web._fast_cache.clear()
+    web._running.clear()
     yield
 
 
