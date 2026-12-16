@@ -220,7 +220,7 @@ async def timing(request: Request, call_next):
 @app.middleware("http")
 async def require_login(request: Request, call_next):
     path = request.url.path
-    if not path.startswith(PUBLIC) and not auth.session_ok(request.cookies.get(auth.COOKIE)):
+    if auth.login_required() and not path.startswith(PUBLIC) and not auth.session_ok(request.cookies.get(auth.COOKIE)):
         if path.startswith("/api/"):
             return JSONResponse({"error": "login required"}, status_code=401)
         dest = "/setup" if not db.get_setting("password_hash") else "/login"
@@ -282,6 +282,8 @@ async def health():
 
 @app.get("/setup", response_class=HTMLResponse)
 async def setup_page(request: Request):
+    if not auth.login_required():
+        return RedirectResponse("/", status_code=303)
     if db.get_setting("password_hash"):
         return RedirectResponse("/login", status_code=303)
     return templates.TemplateResponse(request, "setup.html", {"error": ""})
@@ -312,6 +314,8 @@ async def setup_submit(request: Request, code: str = Form(...), password: str = 
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request):
+    if not auth.login_required():
+        return RedirectResponse("/", status_code=303)
     if not db.get_setting("password_hash"):
         return RedirectResponse("/setup", status_code=303)
     return templates.TemplateResponse(request, "login.html", {"error": ""})
@@ -367,7 +371,7 @@ async def reset_submit(request: Request, code: str = Form(...), password: str = 
 
 @app.post("/logout")
 async def logout():
-    resp = RedirectResponse("/login", status_code=303)
+    resp = RedirectResponse("/login" if auth.login_required() else "/", status_code=303)
     resp.delete_cookie(auth.COOKIE)
     return resp
 
@@ -1040,6 +1044,25 @@ async def change_password(request: Request, current: str = Form(...), password: 
         return back("/settings", "New password must be 10+ characters and match")
     db.set_setting("password_hash", auth.hash_secret(password))
     resp = back("/settings", "Password changed")
+    resp.set_cookie(auth.COOKIE, auth.make_session(), max_age=auth.MAX_AGE, httponly=True,
+                    secure=request.url.scheme == "https", samesite="lax")
+    return resp
+
+
+@app.post("/settings/login")
+async def set_login_required(request: Request, on: str = Form(...), password: str = Form(""), password2: str = Form("")):
+    """Turn the dashboard password on or off. Turning it on needs a password if none is saved yet."""
+    if on != "1":
+        db.set_setting("login_required", False)
+        db.log("security", f"Dashboard password turned OFF from {request.client.host if request.client else '?'}: anyone with the link can open it")
+        return back("/settings", "Password is off. The dashboard opens without a password.")
+    if password or not db.get_setting("password_hash"):
+        if len(password) < 10 or password != password2:
+            return back("/settings", "Password must be 10+ characters and match")
+        db.set_setting("password_hash", auth.hash_secret(password))
+    db.set_setting("login_required", True)
+    db.log("security", "Dashboard password turned ON")
+    resp = back("/settings", "Password is on. You stay logged in on this device.")
     resp.set_cookie(auth.COOKIE, auth.make_session(), max_age=auth.MAX_AGE, httponly=True,
                     secure=request.url.scheme == "https", samesite="lax")
     return resp

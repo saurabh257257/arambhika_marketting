@@ -143,6 +143,45 @@ def test_dashboard_login_flow(monkeypatch):
         assert client.post("/login", data={"password": "abcdefghij"}).status_code == 200
 
 
+def test_dashboard_opens_without_password_by_default():
+    from agent import web
+    assert db.DEFAULT_SETTINGS["login_required"] is False
+    db.set_setting("login_required", False)
+    config.set_values({"HEYGEN_API_KEY": "hg-secret-value"})
+    with TestClient(web.app, base_url="https://testserver") as client:
+        for page in ["/chats", "/kb", "/settings", "/keys", "/youtube"]:
+            assert client.get(page, follow_redirects=False).status_code == 200, page
+        assert client.get("/login", follow_redirects=False).headers["location"] == "/"
+        assert client.get("/setup", follow_redirects=False).headers["location"] == "/"
+        keys = client.get("/keys").text
+        assert "hg-secret-value" not in keys and "sk-test" not in keys
+        assert "Log out" not in client.get("/chats").text
+        # Meta webhook still needs a valid signature with the password off
+        assert client.post("/webhook/whatsapp", content=json.dumps(payload()).encode()).status_code == 401
+
+
+def test_password_can_be_turned_back_on_and_off():
+    from agent import web
+    db.set_setting("login_required", False)
+    with TestClient(web.app, base_url="https://testserver") as client:
+        r = client.post("/settings/login", data={"on": "1", "password": "short", "password2": "short"})
+        assert "10+" in r.text and not auth.login_required()
+        r = client.post("/settings/login", data={"on": "1", "password": "abcdefghij", "password2": "abcdefghij"})
+        assert auth.login_required() and client.get("/kb", follow_redirects=False).status_code == 200
+        client.cookies.clear()
+        assert client.get("/kb", follow_redirects=False).headers["location"] == "/login"
+        assert client.post("/settings/login", data={"on": "0"}, follow_redirects=False).headers["location"] == "/login"
+        assert auth.login_required()
+        client.post("/login", data={"password": "abcdefghij"})
+        client.post("/settings/login", data={"on": "0"})
+        assert not auth.login_required()
+        client.cookies.clear()
+        assert client.get("/kb", follow_redirects=False).status_code == 200
+        # Turning it on again with the old password saved needs no new one
+        client.post("/settings/login", data={"on": "1"})
+        assert auth.login_required() and auth.check_secret("abcdefghij", db.get_setting("password_hash"))
+
+
 def test_webhook_requires_signature(monkeypatch):
     from agent import web
     seen = []

@@ -55,6 +55,11 @@ def session_ok(token: str | None) -> bool:
     return bool(current) and data.get("v") == current[-12:]
 
 
+def login_required() -> bool:
+    """True when the dashboard asks for a password. Off by default; the owner turns it on in Settings."""
+    return bool(db.get_setting("login_required"))
+
+
 def locked_out(ip: str) -> bool:
     cutoff = time.time() - 900
     _failures[ip] = [t for t in _failures.get(ip, []) if t > cutoff]

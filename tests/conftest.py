@@ -20,6 +20,7 @@ def isolated(tmp_path, monkeypatch):
                        "ANTHROPIC_API_KEY": "sk-test"})
     config.ensure_generated()
     db.init()
+    db.set_setting("login_required", True)  # most tests check the password path; open mode has its own tests
     from agent import core, library, tools
     library.init()
     core.init()
