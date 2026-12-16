@@ -149,7 +149,7 @@ def test_dashboard_opens_without_password_by_default():
     db.set_setting("login_required", False)
     config.set_values({"HEYGEN_API_KEY": "hg-secret-value"})
     with TestClient(web.app, base_url="https://testserver") as client:
-        for page in ["/chats", "/kb", "/settings", "/keys", "/youtube"]:
+        for page in ["/chats", "/kb", "/settings", "/keys", "/videos/library"]:
             assert client.get(page, follow_redirects=False).status_code == 200, page
         assert client.get("/login", follow_redirects=False).headers["location"] == "/"
         assert client.get("/setup", follow_redirects=False).headers["location"] == "/"

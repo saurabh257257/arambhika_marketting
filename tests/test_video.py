@@ -54,6 +54,8 @@ def test_video_flow(monkeypatch, claude):
     vid = asyncio.run(video.make_script())
     assert video.get(vid)["status"] == "script_ready"
     assert video.get(vid)["product_id"] == "p1"
+    assert video.get(vid)["source"] == "custom" and video.get(vid)["hold"] == "yes"   # daily scripts get the product layout
+    video.update(vid, source="")   # here: the plain HeyGen path
     # the agent saw the product details from its tool call
     assert "Nickel Strip 0.15mm" in json.dumps(fake.requests[1]["messages"][-1]["content"])
     asyncio.run(video.render(vid))
@@ -219,9 +221,12 @@ def test_youtube_pages(monkeypatch):
                   "'https://cdn/v.mp4','h1',?,?)", (db.iso(), db.iso()))
     with TestClient(web.app, base_url="https://testserver") as client:
         client.post("/login", data={"password": "abcdefghij"})
-        page = client.get("/youtube").text
-        assert "42.5" in page and "345" in page and "Approve &amp; post on YouTube" in page and "https://cdn/v.mp4" in page
-        assert "Connect YouTube" not in page
+        page = client.get("/videos/library").text
+        assert "Post on YouTube now" in page and "/videos/1/file.mp4" in page and "Nickel strip" not in page.split("vgrid")[0]
+        assert client.get("/videos/1/file.mp4", follow_redirects=False).headers["location"] == "https://cdn/v.mp4"
+        page = client.get("/videos/schedule").text
+        assert "42.5" in page and "12 subscribers" in page and "Hello there" not in page
+        assert "Connect YouTube" not in page and '<option value="1"' in page
         client.post("/videos/1/details", data={"title": "New title #Shorts", "description": "D2", "tags": "a, b"})
         assert video.get(1)["title"] == "New title #Shorts" and json.loads(video.get(1)["tags"]) == ["a", "b"]
         page = client.get("/youtube/comments").text
@@ -230,7 +235,8 @@ def test_youtube_pages(monkeypatch):
         assert "Please WhatsApp us" in client.get("/youtube/comments").text
         client.post("/youtube/reply", data={"cid": "c1", "text": "Thanks!"})
         assert posted == {"c1": "Thanks!"}
-        assert client.get("/videos", follow_redirects=False).headers["location"] == "/youtube"
+        assert client.get("/videos", follow_redirects=False).headers["location"] == "/videos/create"
+        assert client.get("/youtube", follow_redirects=False).headers["location"] == "/videos/library"
         assert db.get_setting("video_daily") is True
 
 
@@ -311,7 +317,7 @@ def test_failed_video_retries_with_valid_idempotency_key(monkeypatch):
     assert re.fullmatch(r"[A-Za-z0-9_\-:.]{1,255}", video.idempotency_key(1, "1080p", "2026-12-14T15:30:00+00:00"))
     with TestClient(web.app, base_url="https://testserver") as client:
         client.post("/login", data={"password": "abcdefghij"})
-        assert "Approve script &amp; make video" in client.get("/youtube").text  # failed video can be retried
+        assert "Approve script &amp; make video" in client.get("/videos/library").text  # failed video can be retried
         client.post("/videos/1/script", data={"title": title, "script": "Short script for the holder strip.",
                                                "description": "Desc", "tags": "", "action": "render"})
     assert keys and all(re.fullmatch(r"[A-Za-z0-9_\-:.]{1,255}", k) for k in keys)

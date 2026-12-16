@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import auth, brain, config, core, db, guard, jobs, tools, library, replies, video, whatsapp, youtube, zoho
+from . import auth, brain, config, core, db, guard, jobs, tools, library, replies, studio, video, whatsapp, youtube, zoho
 
 log = logging.getLogger("agent")
 HERE = Path(__file__).parent
@@ -125,6 +125,7 @@ async def _video_loop() -> None:
     while True:
         try:
             await video.daily_tick()
+            await studio.run_due()
             await jobs.tick()
             if n % 360 == 0 and config.is_set("YOUTUBE_REFRESH_TOKEN"):
                 await video.refresh_stats()
@@ -164,6 +165,8 @@ async def lifespan(app: FastAPI):
     config.ensure_generated()
     db.init()
     video.init()
+    studio.init()
+    studio.restart_cleanup()
     core.init()
     tools.init()
     if not db.get_setting("audience_everyone_done"):
@@ -700,7 +703,7 @@ async def products_sync():
 
 @app.get("/videos")
 async def videos():
-    return RedirectResponse("/youtube", status_code=303)
+    return RedirectResponse("/videos/create", status_code=303)
 
 
 async def _write_script(product_id: str | None = None) -> None:
@@ -709,7 +712,7 @@ async def _write_script(product_id: str | None = None) -> None:
         await video.make_script(product_id)
     except Exception as e:
         db.log("error", f"Video script failed: {e}")
-        db.notify("alert", f"Could not write a video script: {e}", "/youtube")
+        db.notify("alert", f"Could not write a video script: {e}", "/videos/library")
     finally:
         db.set_setting("video_writing_since", "")
 
@@ -717,9 +720,9 @@ async def _write_script(product_id: str | None = None) -> None:
 @app.post("/videos/new")
 async def video_new(product_id: str = Form("")):
     if not config.is_set("ANTHROPIC_API_KEY"):
-        return back("/youtube", "Claude key missing (Keys page)")
+        return back("/videos/library", "Claude key missing (Keys page)")
     _spawn(_write_script(product_id.strip() or None))
-    return back("/youtube", "Writing a script now. It shows up here in about a minute.")
+    return back("/videos/library", "Writing a script now. It shows up here in about a minute.")
 
 
 @app.post("/videos/{vid}/script")
@@ -727,19 +730,23 @@ async def video_script(vid: int, title: str = Form(...), script: str = Form(...)
                        tags: str = Form(""), action: str = Form("save")):
     v = video.get(vid)
     if not v or v["status"] not in ("script_ready", "failed"):
-        return back("/youtube", "This video can't be changed now")
+        return back("/videos/library", "This video can't be changed now")
     video.update(vid, title=title.strip(), script=script.strip(), description=description.strip(),
                  tags=json.dumps([t.strip() for t in tags.split(",") if t.strip()]))
     if action == "reject":
         video.update(vid, status="rejected")
-        return back("/youtube", "Script rejected")
+        return back("/videos/library", "Script rejected")
     if action == "render":
         if not config.is_set("HEYGEN_API_KEY"):
-            return back(f"/youtube#v{vid}", "HeyGen key missing (Keys page)")
-        video.update(vid, status="rendering", error="")
-        _spawn(video.render(vid))
-        return back(f"/youtube#v{vid}", "Sent to HeyGen. The video shows up here when ready (usually 3 to 10 minutes).")
-    return back(f"/youtube#v{vid}", "Saved")
+            return back(f"/videos/library#v{vid}", "HeyGen key missing (Keys page)")
+        if (v["source"] or "") == "custom":   # product pictures, presenter holding it, logo, price
+            video.update(vid, status="making", error="")
+            _spawn(studio.make(vid))
+        else:
+            video.update(vid, status="rendering", error="")
+            _spawn(video.render(vid))
+        return back(f"/videos/library#v{vid}", "Sent to HeyGen. The video shows up here when ready (usually 3 to 10 minutes).")
+    return back(f"/videos/library#v{vid}", "Saved")
 
 
 @app.post("/videos/{vid}/details")
@@ -747,21 +754,21 @@ async def video_details(vid: int, title: str = Form(...), description: str = For
     """Change title, description and tags of a finished video before it is posted."""
     v = video.get(vid)
     if not v or v["status"] not in ("ready", "failed"):
-        return back("/youtube", "This video can't be changed now")
+        return back("/videos/library", "This video can't be changed now")
     video.update(vid, title=title.strip(), description=description.strip(),
                  tags=json.dumps([t.strip() for t in tags.split(",") if t.strip()]))
-    return back(f"/youtube#v{vid}", "Saved")
+    return back(f"/videos/library#v{vid}", "Saved")
 
 
 @app.post("/videos/{vid}/publish")
 async def video_publish(vid: int, version: str = Form("ad")):
     v = video.get(vid)
     if not v or v["status"] not in ("ready", "failed") or not v["heygen_id"]:
-        return back("/youtube", "This video can't be posted now")
+        return back("/videos/library", "This video can't be posted now")
     if v["ad_status"] == "making" and version != "plain":
-        return back(f"/youtube#v{vid}", "The ad version is still being made. Wait a few minutes, then post.")
+        return back(f"/videos/library#v{vid}", "The ad version is still being made. Wait a few minutes, then post.")
     _spawn(video.publish(vid, plain=version == "plain"))
-    return back(f"/youtube#v{vid}", "Uploading to YouTube. It shows under Posted in a minute or two.")
+    return back(f"/videos/library#v{vid}", "Uploading to YouTube. It shows under Posted in a minute or two.")
 
 
 @app.post("/videos/{vid}/ad")
@@ -769,11 +776,11 @@ async def video_make_ad(vid: int):
     """Make (or make again) the ad version of a finished video. No HeyGen cost."""
     v = video.get(vid)
     if not v or v["status"] not in ("ready", "failed") or not v["heygen_id"]:
-        return back("/youtube", "This video can't be changed now")
+        return back("/videos/library", "This video can't be changed now")
     if v["ad_status"] == "making":
-        return back(f"/youtube#v{vid}", "Already being made")
+        return back(f"/videos/library#v{vid}", "Already being made")
     video.start_ad(vid)
-    return back(f"/youtube#v{vid}", "Adding logo, product photo, facts and contact details. Takes 2 to 4 minutes; refresh to see it.")
+    return back(f"/videos/library#v{vid}", "Adding logo, product photo, facts and contact details. Takes 2 to 4 minutes; refresh to see it.")
 
 
 @app.get("/videos/{vid}/ad.mp4")
@@ -787,7 +794,108 @@ async def video_ad_file(vid: int):
 @app.post("/videos/{vid}/reject")
 async def video_reject(vid: int):
     video.update(vid, status="rejected")
-    return back("/youtube", "Video rejected, nothing posted")
+    return back("/videos/library", "Video rejected, nothing posted")
+
+
+# ----- Video tab: Create, Library, Schedule -----
+
+def _presenter() -> dict:
+    """The chosen presenter from the cached HeyGen list (no network call), for the Create page."""
+    aid = db.get_setting("heygen_avatar_id") or ""
+    cached = video._choices_cache.get("data")
+    a = next((x for x in (cached[0] if cached else []) if x["id"] == aid), None)
+    return {"id": aid, "name": (a or {}).get("name") or ("chosen" if aid else ""), "image": (a or {}).get("image") or ""}
+
+
+@app.get("/videos/create", response_class=HTMLResponse)
+async def video_create_page(request: Request):
+    return render(request, "video_create.html", products=studio.products_for_picker(), presenter=_presenter(),
+                  max_words=video.MAX_WORDS, heygen=config.is_set("HEYGEN_API_KEY"), max_images=studio.MAX_IMAGES)
+
+
+@app.post("/videos/create")
+async def video_create(name: str = Form(""), price: str = Form(""), script: str = Form(""),
+                       product_ids: list[str] = Form([]), images: list[UploadFile] = File([]), hold: str = Form("")):
+    if not name.strip():
+        return back("/videos/create", "Type the product name")
+    if not config.is_set("HEYGEN_API_KEY"):
+        return back("/videos/create", "HeyGen key missing (Keys page)")
+    if not script.strip() and not config.is_set("ANTHROPIC_API_KEY"):
+        return back("/videos/create", "Type a script (the Claude key for writing one is missing)")
+    uploads = []
+    for f in images or []:
+        if not f or not f.filename:
+            continue
+        data = await f.read(library.MAX_BYTES + 1)
+        if data and len(data) <= library.MAX_BYTES:
+            uploads.append(data)
+    ids = [p for p in dict.fromkeys(x.strip() for x in product_ids) if p][:10]
+    vid = studio.create(name, price, script, ids, uploads, hold == "1")
+    _spawn(studio.make(vid))
+    return back(f"/videos/library#v{vid}", "Making the video. It takes 5 to 15 minutes and then shows here, ready to schedule.")
+
+
+@app.get("/videos/library", response_class=HTMLResponse)
+async def video_library(request: Request):
+    return render(request, "video_library.html", lib=studio.library_rows(), status_words=VIDEO_STATUS)
+
+
+@app.get("/videos/{vid}/file.mp4")
+async def video_file(vid: int):
+    path = video.library_file(vid)
+    if path:
+        return FileResponse(path, media_type="video/mp4")
+    v = video.get(vid)
+    if v and v["video_url"]:
+        return RedirectResponse(v["video_url"], status_code=302)
+    return PlainTextResponse("not found", status_code=404)
+
+
+@app.post("/videos/{vid}/retry")
+async def video_retry(vid: int):
+    v = video.get(vid)
+    if not v or (v["source"] or "") != "custom" or v["status"] != "failed":
+        return back("/videos/library", "This video can't be made again")
+    video.update(vid, status="making", error="")
+    _spawn(studio.make(vid))
+    return back(f"/videos/library#v{vid}", "Trying again")
+
+
+@app.post("/videos/{vid}/remove")
+async def video_remove(vid: int):
+    if video.get(vid):
+        studio.remove(vid)
+    return back("/videos/library", "Video removed from the Library")
+
+
+@app.get("/videos/schedule", response_class=HTMLResponse)
+async def video_schedule_page(request: Request, v: int = 0):
+    from datetime import timedelta
+    lib = studio.library_rows()
+    ready = [x for x in lib["done"] if x["status"] in ("ready", "published")]
+    ctx = await _youtube_context()
+    soon = (datetime.now(config.TZ) + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+    return render(request, "video_schedule.html", ready=ready, pick=v, yt_posts=studio.posts("youtube"),
+                  ig_posts=studio.posts("instagram"), default_when=soon.strftime("%Y-%m-%dT%H:%M"), **ctx)
+
+
+@app.post("/videos/schedule")
+async def video_schedule_add(video_id: int = Form(0), platform: str = Form(...), when: str = Form("")):
+    try:
+        studio.add_post(video_id, platform, when)
+    except ValueError as e:
+        return back(f"/videos/schedule#{platform}", str(e) or "Check the time")
+    if platform == "youtube":
+        msg = "Scheduled on YouTube."
+    else:
+        msg = "Saved on the Instagram schedule. Instagram posting is connected later; nothing is posted yet."
+    return back(f"/videos/schedule#{platform}", msg)
+
+
+@app.post("/videos/schedule/{pid}/cancel")
+async def video_schedule_cancel(pid: int):
+    studio.cancel_post(pid)
+    return back("/videos/schedule", "Cancelled")
 
 
 @app.get("/videos/setup", response_class=HTMLResponse)
@@ -820,7 +928,7 @@ async def video_setup_save(heygen_avatar_id: str = Form(""), heygen_voice_id: st
     for k, v in values.items():
         db.set_setting(k, v)
     db.log("video", f"Video settings saved: daily={values['video_daily']} at {values['video_time']}, mode={values['video_mode']}")
-    return back("/youtube", "Video settings saved")
+    return back("/videos/setup", "Video settings saved")
 
 
 # ----- YouTube: approvals, schedule, posted videos, stats, comments -----
@@ -843,10 +951,15 @@ async def _heygen_quota() -> dict:
     return data
 
 
-@app.get("/youtube", response_class=HTMLResponse)
-async def youtube_page(request: Request, v: str = ""):
+@app.get("/youtube")
+async def youtube_page(v: str = ""):
     if v:
         return RedirectResponse(f"/youtube/comments?v={v}", status_code=303)
+    return RedirectResponse("/videos/library", status_code=303)
+
+
+async def _youtube_context() -> dict:
+    """Channel stats, HeyGen balance, connect steps and posted videos, shown on the Schedule page."""
     with db.connect() as c:
         rows = c.execute("SELECT * FROM videos WHERE youtube_id!='' ORDER BY id DESC LIMIT 30").fetchall()
         working = c.execute("SELECT * FROM videos WHERE status IN ('script_ready','rendering','ready','uploading') "
@@ -870,15 +983,15 @@ async def youtube_page(request: Request, v: str = ""):
         totals["views"] += int(st.get("viewCount", 0) or 0)
         totals["likes"] += int(st.get("likeCount", 0) or 0)
         totals["comments"] += int(st.get("commentCount", 0) or 0)
-    return render(request, "youtube.html", rows=rows, working=working, dropped=dropped,
-                  schedule=upcoming_scripts(bool(today_done)), status_words=VIDEO_STATUS, yt=yt, yt_err=yt_err,
-                  yt_set=config.is_set("YOUTUBE_REFRESH_TOKEN"), yt_client=config.is_set("YOUTUBE_CLIENT_ID"),
-                  hg=hg, hg_err=hg_err, heygen=config.is_set("HEYGEN_API_KEY"), writing=writing, totals=totals,
-                  connect_url=youtube.auth_url() if config.is_set("YOUTUBE_CLIENT_ID") else "")
+    return dict(rows=rows, working=working, dropped=dropped,
+                schedule=upcoming_scripts(bool(today_done)), status_words=VIDEO_STATUS, yt=yt, yt_err=yt_err,
+                yt_set=config.is_set("YOUTUBE_REFRESH_TOKEN"), yt_client=config.is_set("YOUTUBE_CLIENT_ID"),
+                hg=hg, hg_err=hg_err, heygen=config.is_set("HEYGEN_API_KEY"), writing=writing, totals=totals,
+                connect_url=youtube.auth_url() if config.is_set("YOUTUBE_CLIENT_ID") else "")
 
 
-VIDEO_STATUS = {"script_ready": "Script waiting for your OK", "rendering": "HeyGen is making the video",
-                "ready": "Video waiting for your OK", "uploading": "Uploading to YouTube", "published": "Posted",
+VIDEO_STATUS = {"making": "Being made", "script_ready": "Script waiting for your OK", "rendering": "HeyGen is making the video",
+                "ready": "Ready", "uploading": "Uploading to YouTube", "published": "Posted",
                 "failed": "Failed", "rejected": "Rejected"}
 
 
@@ -911,17 +1024,17 @@ async def youtube_connect(code: str = Form(...)):
         st = await youtube.status(force=True)
     except Exception as e:
         db.log("error", f"YouTube connect failed: {e}")
-        return back("/youtube", f"YouTube connect failed: {e}")
+        return back("/videos/schedule", f"YouTube connect failed: {e}")
     name = st.get("channel", {}).get("title") or "YouTube"
     db.log("security", f"YouTube connected to {name}" + (f" ({'; '.join(st['problems'])})" if st["problems"] else ""))
-    return back("/youtube", f"Connected to {name}." + (" " + " ".join(st["problems"]) if st["problems"] else ""))
+    return back("/videos/schedule", f"Connected to {name}." + (" " + " ".join(st["problems"]) if st["problems"] else ""))
 
 
 @app.post("/youtube/check")
 async def youtube_check():
     youtube.forget_cache()
     _quota_cache.clear()
-    return back("/youtube", "Checked again")
+    return back("/videos/schedule", "Checked again")
 
 
 @app.post("/youtube/stats")
@@ -929,9 +1042,9 @@ async def youtube_stats():
     try:
         await video.refresh_stats()
         youtube.forget_cache()
-        return back("/youtube", "Views updated")
+        return back("/videos/schedule", "Views updated")
     except Exception as e:
-        return back("/youtube", f"Could not get views: {e}")
+        return back("/videos/schedule", f"Could not get views: {e}")
 
 
 @app.get("/youtube/comments", response_class=HTMLResponse)

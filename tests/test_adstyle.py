@@ -128,7 +128,7 @@ def test_ad_version_made_and_posted(monkeypatch, claude, tmp_path):
         assert c.execute("SELECT 1 FROM notifications WHERE level='approval'").fetchone()
     asyncio.run(video.publish(vid))
     assert uploaded["name"] == f"ad-{vid}.mp4" and video.get(vid)["status"] == "published"
-    assert not video.ad_path(vid).exists()
+    assert video.ad_path(vid).exists()   # stays in the Library
 
 
 def test_ad_failure_keeps_plain_video(monkeypatch):

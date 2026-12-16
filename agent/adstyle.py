@@ -9,7 +9,9 @@ Layout (1080 x 1920):
   fact tiles  3 or 4 small cards on the right that fade in when the presenter talks about them
   contact     WhatsApp / call number and website
 
-Style rules from Saurabh: looks like an ad, muted colours, soft fades, no bright colours, no flashes, never prices.
+Style rules from Saurabh: looks like an ad, muted colours, soft fades, no bright colours, no flashes. No prices,
+except the price he types himself on the Create page (shown as a small pill under the product name).
+Several product photos take turns in the product card.
 """
 from __future__ import annotations
 
@@ -78,6 +80,16 @@ class Plan:
     phone: str = "93155 45821"
     website: str = "www.arambhika.com"
     extra: dict = field(default_factory=dict)
+    price: str = ""                       # only what Saurabh typed on the Create page
+    photos: list = field(default_factory=list)   # more than one: they take turns in the product card
+    presenter_crop: tuple = ()            # part of the HeyGen frame to show; () = head and shoulders
+
+    def all_photos(self) -> list[bytes]:
+        return [p for p in (self.photos or ([self.photo] if self.photo else [])) if p]
+
+
+# Presenter holding the product: show down to the waist so the product in his hands stays in the tile.
+HOLD_CROP = (0, 40, 1080, 1234)
 
 
 # ---------- no prices, ever ----------
@@ -288,8 +300,35 @@ def _place_photo(photo: Image.Image, area: tuple[int, int, int, int]) -> tuple[I
     return img, (x + (w - pw) // 2, y + (h - ph) // 2, pw, ph)
 
 
+def draw_price(d: ImageDraw.ImageDraw, price: str, cy: int) -> int:
+    """A calm pill with the price Saurabh typed, centred. Returns the y below it."""
+    f = _font(FONT_BOLD, 38)
+    text = price.strip()[:30]
+    tw = int(d.textlength(text, font=f))
+    pw, ph = tw + 56, 64
+    x0 = (W - pw) // 2
+    d.rounded_rectangle((x0, cy, x0 + pw, cy + ph), 32, fill=(232, 239, 246))
+    d.text((W // 2, cy + ph // 2), text, font=f, fill=ACCENT, anchor="mm")
+    return cy + ph
+
+
+def photo_layer(data: bytes, area: tuple[int, int, int, int]) -> Image.Image:
+    """One product photo on a white panel the size of the photo area (for photos that take turns)."""
+    x, y, w, h = area
+    im = Image.new("RGBA", (w, h), CARD + (255,))
+    img, (px, py, _, _) = _place_photo(trim_photo(data), (0, 0, w, h))
+    im.paste(img.convert("RGB"), (px, py))
+    return im
+
+
 def draw_base(plan: Plan) -> tuple[Image.Image, tuple[int, int, int, int] | None]:
     """Everything that never changes. Returns the frame and where the product photo sits."""
+    im, where, _ = draw_base_area(plan)
+    return im, where
+
+
+def draw_base_area(plan: Plan):
+    """Like draw_base, also returns the box the product photos may use."""
     im = Image.new("RGB", (W, H), PAGE)
     d = ImageDraw.Draw(im)
     # header
@@ -314,12 +353,16 @@ def draw_base(plan: Plan) -> tuple[Image.Image, tuple[int, int, int, int] | None
     for line in lines:
         d.text((W // 2, cy), line, font=f, fill=INK, anchor="mt")
         cy += int(f.size * 1.25)
+    if plan.price:
+        cy = draw_price(d, plan.price, cy + 6)
     where = None
-    if plan.photo:
+    top = max(PHOTO[1], cy + 20)
+    area = (PHOTO[0], top, PHOTO[2], PHOTO[1] + PHOTO[3] - top)
+    photos = plan.all_photos()
+    if photos:
         try:
-            photo = trim_photo(plan.photo)
-            top = max(PHOTO[1], cy + 20)
-            img, where = _place_photo(photo, (PHOTO[0], top, PHOTO[2], PHOTO[1] + PHOTO[3] - top))
+            photo = trim_photo(photos[0])
+            img, where = _place_photo(photo, area)
             im.paste(img, where[:2])
         except Exception as e:  # a broken photo must not stop the video
             log.warning("product photo unusable: %s", e)
@@ -333,7 +376,7 @@ def draw_base(plan: Plan) -> tuple[Image.Image, tuple[int, int, int, int] | None
     f1, f2 = _font(FONT_BOLD, 44), _font(FONT_REG, 34)
     d.text((W // 2, by + 32), f"WhatsApp / Call  {plan.phone}", font=f1, fill=(255, 255, 255), anchor="mt")
     d.text((W // 2, by + 96), plan.website, font=f2, fill=BAR_SUB, anchor="mt")
-    return im, where
+    return im, where, area
 
 
 def presenter_mask() -> Image.Image:
@@ -444,7 +487,8 @@ async def probe_duration(video: Path) -> float:
 def build(plan: Plan, video: Path, work: Path, out: Path) -> list[str]:
     """Draw the layers into `work` and return the ffmpeg command that makes `out`."""
     work.mkdir(parents=True, exist_ok=True)
-    base, where = draw_base(plan)
+    base, where, area = draw_base_area(plan)
+    photos = plan.all_photos()
     base.save(work / "base.png")
     presenter_mask().save(work / "mask.png")
     dur = f"{plan.duration:.2f}"
@@ -452,7 +496,7 @@ def build(plan: Plan, video: Path, work: Path, out: Path) -> list[str]:
               "-loop", "1", "-framerate", str(FPS), "-t", dur, "-i", str(work / "base.png"),
               "-loop", "1", "-framerate", str(FPS), "-t", dur, "-i", str(work / "mask.png")]
     px, py, pw, ph = PRESENTER
-    cx, cy, cw, ch = PRESENTER_CROP
+    cx, cy, cw, ch = plan.presenter_crop or PRESENTER_CROP
     chains = [
         f"[0:v]fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
         f"crop={cw}:{ch}:{cx}:{cy},scale={pw}:{ph},format=rgba[pv]",
@@ -479,10 +523,19 @@ def build(plan: Plan, video: Path, work: Path, out: Path) -> list[str]:
         last = f"l{n}"
         n += 1
 
+    if len(photos) > 1:   # photos take turns, each for an equal part of the video
+        slot = plan.duration / len(photos)
+        for i, data in enumerate(photos[1:], start=1):
+            try:
+                img = photo_layer(data, area)
+            except Exception as e:
+                log.warning("product photo %d unusable: %s", i, e)
+                continue
+            add_layer(img, f"photo{i}", area[0], area[1], i * slot, fade=0.5)   # each covers the one before
     boxes = tile_boxes(len(plan.facts))
     for i, (f, (x, y, w, h)) in enumerate(zip(plan.facts, boxes)):
         add_layer(draw_tile(f, (w, h)), f"tile{i}", x - 14, y - 14, f.at, rise=24)
-        if f.measure != "none" and where:
+        if f.measure != "none" and where and len(photos) == 1:
             img, (mx, my) = draw_measure(f, where)
             add_layer(img, f"measure{i}", mx, my, f.at, fade=0.8)
     for i, (a, b, text) in enumerate(plan.captions):

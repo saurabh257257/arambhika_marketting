@@ -77,6 +77,8 @@ def test_youtube_page_shows_schedule():
                       "'script_ready',?,?)", (db.iso(), db.iso()))
             c.execute("INSERT INTO videos(day,title,status,youtube_id,stats,created_at,updated_at) VALUES('2026-12-13',"
                       "'Nickel strip','published','abc123','{\"viewCount\":\"42\"}',?,?)", (db.iso(), db.iso()))
-        page = client.get("/youtube").text
-        assert "Script waiting for your OK" in page and "Tomorrow" in page
+        page = client.get("/videos/library").text
+        assert "Script waiting for your OK" in page and "shorts/abc123" in page
+        page = client.get("/videos/schedule").text
+        assert "daily script at 10:00" in page
         assert "42 views" in page and "shorts/abc123" in page
