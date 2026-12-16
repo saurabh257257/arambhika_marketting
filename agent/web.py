@@ -18,7 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import auth, brain, config, core, db, guard, jobs, tools, library, replies, studio, video, whatsapp, youtube, zoho
+from . import (auth, brain, config, core, db, guard, jobs, tools, library, replies, studio, thumbs, video, whatsapp,
+               youtube, zoho)
 
 log = logging.getLogger("agent")
 HERE = Path(__file__).parent
@@ -149,10 +150,9 @@ async def _warm_heygen() -> None:
         except Exception as e:
             db.log("error", f"Could not shorten video {vid}: {e}")
     if config.is_set("HEYGEN_API_KEY"):
-        try:
-            await video.heygen_choices()
-        except Exception as e:
-            db.log("error", f"HeyGen presenter list: {e}")
+        age = video.choices_age()
+        if age is None or age > CHOICES_TTL:
+            _refresh("heygen_choices", lambda: video.heygen_choices(force=True))
 
 
 VIDEO_LANGUAGE = ("Simple Indian English with a few everyday Hindi words (light Hinglish), "
@@ -165,6 +165,7 @@ async def lifespan(app: FastAPI):
     config.ensure_generated()
     db.init()
     video.init()
+    video.load_saved_choices()   # presenter lists from the last run, so pages show them at once
     studio.init()
     studio.restart_cleanup()
     core.init()
@@ -274,6 +275,75 @@ def _spawn(coro) -> None:
     t = asyncio.create_task(guarded())
     _bg.add(t)
     t.add_done_callback(_bg.discard)
+
+
+# ----- slow outside services: never make a page wait for them -----
+# HeyGen, YouTube and Zoho can take many seconds (HeyGen's presenter list is dozens of pages). Pages show the
+# last copy at once and fetch a fresh one in the background; only when there is no copy at all does a page wait,
+# and then only a few seconds. A fetch is never cancelled half way, so the next visit has the result.
+
+CHOICES_TTL = 6 * 3600
+_running: dict[str, asyncio.Task] = {}
+_fast_cache: dict[str, tuple[float, object]] = {}
+_last_error: dict[str, str] = {}
+
+
+def _refresh(key: str, make) -> asyncio.Task:
+    """Start make() in the background unless it is already running for this key."""
+    task = _running.get(key)
+    if task and not task.done():
+        return task
+
+    async def run():
+        try:
+            value = await asyncio.wait_for(make(), 300)
+            _fast_cache[key] = (time.time(), value)
+            _last_error.pop(key, None)
+            return value
+        except Exception as e:
+            _last_error[key] = str(e) or type(e).__name__
+            log.warning("background refresh %s failed: %s", key, e)
+            raise
+    task = asyncio.create_task(run())
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())   # don't warn "exception never retrieved"
+    _running[key] = task
+    return task
+
+
+async def _fast(key: str, make, ttl: float, default, wait: float = 3.0):
+    """(value, error): the last copy at once (refreshed in the background when older than ttl); with no copy, wait
+    up to `wait` seconds for the first one."""
+    hit = _fast_cache.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1], ""
+    task = _refresh(key, make)
+    if hit:
+        return hit[1], ""
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), wait), ""
+    except asyncio.TimeoutError:
+        return default, "still loading, refresh in a minute"
+    except Exception as e:
+        return default, str(e) or type(e).__name__
+
+
+async def _heygen_lists(wait: float = 4.0, force: bool = False):
+    """HeyGen presenters and voices: ((looks, voices), error) from the saved copy, refreshed in the background."""
+    age = video.choices_age()
+    if force or age is None or age > CHOICES_TTL:
+        task = _refresh("heygen_choices", lambda: video.heygen_choices(force=age is not None or force))
+    else:
+        task = None
+    if age is not None and not force:
+        return video._choices_cache["data"], ""
+    if force:
+        return (video._choices_cache.get("data") or ([], [])), ""
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), wait), ""
+    except asyncio.TimeoutError:
+        return ([], []), "still loading from HeyGen, refresh in a minute"
+    except Exception as e:
+        return ([], []), str(e) or type(e).__name__
 
 
 # ---------------- public ----------------
@@ -628,7 +698,7 @@ async def products(request: Request, q: str = "", cat: str = ""):
     extra = library.extras([r["id"] for r in rows])
     for r in rows:
         x = extra.get(r["id"], {"notes": "", "files": []})
-        r["picture"] = library.picture_url(r, x["files"])
+        r["picture"] = library.thumb_url(r["id"], library.picture_url(r, x["files"]))
         r["n_files"], r["has_notes"] = len(x["files"]), bool(x["notes"])
     return render(request, "products.html", rows=rows, q=q, cat=cat, cats=cats, total=total)
 
@@ -797,6 +867,52 @@ async def video_reject(vid: int):
     return back("/videos/library", "Video rejected, nothing posted")
 
 
+# ----- small cached pictures (see thumbs.py) -----
+
+THUMB_CACHE = {"Cache-Control": "private, max-age=2592000"}
+
+
+@app.get("/thumb/product/{pid}")
+async def thumb_product(pid: str):
+    with db.connect() as c:
+        p = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone()
+    if not p:
+        return PlainTextResponse("not found", status_code=404)
+    files = [f for f in library.list_files(pid) if f["mime"].startswith("image/")]
+    url = library.picture_url(p, files)
+    if not url:
+        return PlainTextResponse("no picture", status_code=404)
+    if url.startswith("/kb/files/"):
+        f = next((x for x in files if url == f"/kb/files/{x['id']}"), None)
+        small = await thumbs.from_file(library.file_path(f)) if f else None
+    else:
+        small = await thumbs.from_url(url)
+    if small:
+        return FileResponse(small, media_type="image/jpeg", headers=THUMB_CACHE)
+    return RedirectResponse(url, status_code=302)   # could not shrink it: show the full picture
+
+
+@app.get("/thumb/avatar/{aid}")
+async def thumb_avatar(aid: str):
+    looks = (video._choices_cache.get("data") or ([], []))[0]
+    a = next((x for x in looks if x["id"] == aid), None)
+    if not a or not a.get("image"):
+        return PlainTextResponse("not found", status_code=404)
+    small = await thumbs.from_url(a["image"])
+    if small:
+        return FileResponse(small, media_type="image/jpeg", headers=THUMB_CACHE)
+    return RedirectResponse(a["image"], status_code=302)
+
+
+@app.get("/videos/{vid}/poster.jpg")
+async def video_poster(vid: int):
+    path = video.library_file(vid)
+    small = await thumbs.poster(path) if path else None
+    if small:
+        return FileResponse(small, media_type="image/jpeg", headers=THUMB_CACHE)
+    return PlainTextResponse("not found", status_code=404)
+
+
 # ----- Video tab: Create, Library, Schedule -----
 
 def _presenter() -> dict:
@@ -811,8 +927,8 @@ def _presenter() -> dict:
 async def video_create_page(request: Request):
     products = studio.products_for_picker()
     presenters: list = []
-    if config.is_set("HEYGEN_API_KEY"):   # Indian-looking presenters, cheapest first (cached for an hour)
-        (looks, voices), _ = await _safe(video.heygen_choices(), ([], []))
+    if config.is_set("HEYGEN_API_KEY"):   # Indian-looking presenters, cheapest first (saved copy, no waiting)
+        (looks, voices), _ = await _heygen_lists()
         presenters = video.shortlist(looks, voices, db.get_setting("heygen_avatar_id") or "")[0]
     return render(request, "video_create.html", products=products, categories=studio.categories(products),
                   presenter=_presenter(), presenters=presenters, current_avatar=db.get_setting("heygen_avatar_id") or "",
@@ -907,14 +1023,14 @@ async def video_schedule_cancel(pid: int):
 
 @app.get("/videos/setup", response_class=HTMLResponse)
 async def video_setup(request: Request, refresh: str = ""):
-    try:
-        avatars, voices = await video.heygen_choices(force=bool(refresh))
-        avatars, voices = video.shortlist(avatars, voices, db.get_setting("heygen_avatar_id") or "",
-                                          db.get_setting("heygen_voice_id") or "")
-        err = ""
-    except Exception as e:
-        avatars, voices, err = [], [], str(e)
-    return render(request, "video_setup.html", avatars=avatars, voices=voices, err=err, engine_names=video.ENGINE_NAMES)
+    if refresh:
+        await _heygen_lists(force=True)
+        return back("/videos/setup", "Reloading the lists from HeyGen in the background. Refresh this page in a minute or two.")
+    (avatars, voices), err = await _heygen_lists()
+    avatars, voices = video.shortlist(avatars, voices, db.get_setting("heygen_avatar_id") or "",
+                                      db.get_setting("heygen_voice_id") or "")
+    return render(request, "video_setup.html", avatars=avatars, voices=voices, err=err, engine_names=video.ENGINE_NAMES,
+                  reloading=bool(_running.get("heygen_choices") and not _running["heygen_choices"].done()))
 
 
 @app.post("/videos/setup")
@@ -947,17 +1063,6 @@ async def _safe(coro, default):
         return default, str(e) or type(e).__name__
 
 
-_quota_cache: dict = {}
-
-
-async def _heygen_quota() -> dict:
-    if _quota_cache and time.time() - _quota_cache["at"] < 600:
-        return _quota_cache["data"]
-    data = await video.quota()
-    _quota_cache.update(at=time.time(), data=data)
-    return data
-
-
 @app.get("/youtube")
 async def youtube_page(v: str = ""):
     if v:
@@ -975,9 +1080,9 @@ async def _youtube_context() -> dict:
         today_done = c.execute("SELECT 1 FROM videos WHERE day=?", (datetime.now(config.TZ).date().isoformat(),)).fetchone()
     checks = []
     if config.is_set("YOUTUBE_REFRESH_TOKEN"):
-        checks.append(_safe(youtube.status(), {}))
+        checks.append(_fast("youtube_status", youtube.status, 600, {}))
     if config.is_set("HEYGEN_API_KEY"):
-        checks.append(_safe(_heygen_quota(), {}))
+        checks.append(_fast("heygen_quota", video.quota, 600, {}))
     results = await asyncio.gather(*checks)
     yt, yt_err = results.pop(0) if config.is_set("YOUTUBE_REFRESH_TOKEN") else ({}, "")
     hg, hg_err = results.pop(0) if config.is_set("HEYGEN_API_KEY") else ({}, "")
@@ -1029,6 +1134,7 @@ async def youtube_connect(code: str = Form(...)):
     try:
         await youtube.exchange_code(code)
         st = await youtube.status(force=True)
+        _fast_cache["youtube_status"] = (time.time(), st)
     except Exception as e:
         db.log("error", f"YouTube connect failed: {e}")
         return back("/videos/schedule", f"YouTube connect failed: {e}")
@@ -1040,7 +1146,8 @@ async def youtube_connect(code: str = Form(...)):
 @app.post("/youtube/check")
 async def youtube_check():
     youtube.forget_cache()
-    _quota_cache.clear()
+    _fast_cache.pop("youtube_status", None)
+    _fast_cache.pop("heygen_quota", None)
     return back("/videos/schedule", "Checked again")
 
 
@@ -1056,7 +1163,7 @@ async def youtube_stats():
 
 @app.get("/youtube/comments", response_class=HTMLResponse)
 async def youtube_comments(request: Request, v: str = "", refresh: str = ""):
-    st, err = await _safe(youtube.status(), {})
+    st, err = await _fast("youtube_status", youtube.status, 600, {})
     comments = []
     if st.get("channel"):
         comments, err = await _safe(youtube.channel_comments(st["channel"]["id"], force=bool(refresh)), [])

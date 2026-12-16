@@ -20,7 +20,7 @@
           <div class="opts">
           {% for p in products %}<label class="opt" data-q="{{ (p.name ~ ' ' ~ p.category)|lower }}" data-cat="{{ p.category|lower }}">
             <input type="checkbox" name="product_ids" value="{{ p.id }}" data-name="{{ p.name }}">
-            {% if p.pic %}<img src="{{ p.pic }}" alt="" loading="lazy">{% else %}<span class="noimg"></span>{% endif %}
+            {% if p.pic %}<img src="{{ p.pic }}" alt="" loading="lazy" width="40" height="40">{% else %}<span class="noimg"></span>{% endif %}
             <span>{{ p.name }}<small>{{ p.category }}{% if not p.pic %} · no picture{% endif %}</small></span></label>
           {% else %}<p class="muted small" style="padding:10px">No products yet. They sync from Zoho every 6 hours.</p>{% endfor %}
           </div>
@@ -50,7 +50,7 @@
     {% if presenters %}<div class="avatars">
       {% for a in presenters %}<label class="av">
         <input type="radio" name="avatar_id" value="{{ a.id }}" {{ 'checked' if a.id == current_avatar or (not current_avatar and loop.first) }}>
-        {% if a.image %}<img src="{{ a.image }}" alt="" loading="lazy">{% else %}<span class="noimg"></span>{% endif %}
+        {% if a.image %}<img src="/thumb/avatar/{{ a.id|urlencode }}" alt="" loading="lazy">{% else %}<span class="noimg"></span>{% endif %}
         <span>{{ a.name }}{% if a.guess %}<small class="tag">check photo</small>{% endif %}{% if a.cost %}<small>{{ a.cost }} per Short</small>{% endif %}</span></label>{% endfor %}
     </div>
     {% else %}<p class="small muted">{% if presenter.name %}Using <b>{{ presenter.name }}</b>. {% endif %}The presenter list loads from HeyGen; refresh in a minute, or pick on <a href="/videos/setup">Presenter</a>.</p>{% endif %}
