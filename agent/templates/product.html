@@ -15,6 +15,7 @@
     {% if link %}<p><a href="{{ link }}" target="_blank" rel="noopener">Open on arambhika.com</a> <span class="muted small">(the agent sends this link)</span></p>
     {% endif %}
     {% if pictures|length > 1 %}<p class="small">Store pictures: {% for u in pictures %}<a href="{{ u }}" target="_blank" rel="noopener">{{ loop.index }}</a>{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}
+    <p><a class="button small" href="/images/card?pid={{ p.id|urlencode }}">Make product image</a></p>
     <p class="muted small">Name, details, price, link and photos come from arambhika.com and refresh every day.</p>
   </div>
 </section>

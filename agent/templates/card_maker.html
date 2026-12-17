@@ -1,0 +1,145 @@
+{% extends "base.html" %}{% block title %}Product image · Arambhika{% endblock %}{% block body %}
+<style>
+.cardwrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start}
+.cardwrap .vform{display:grid;gap:12px}
+.preview{position:sticky;top:10px}
+.preview img{width:100%;height:auto;max-width:440px;border:1px solid var(--line);border-radius:10px;background:#fff;display:block;margin:0 auto}
+.preview .busy{opacity:.5}
+.chosen{display:flex;gap:10px;align-items:center}
+.chosen img{width:56px;height:56px;object-fit:contain;background:#f3f4f6;border-radius:6px}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+@media (max-width:760px){.cardwrap{grid-template-columns:minmax(0,1fr)}.preview{position:static}}
+</style>
+
+<div class="cardwrap">
+<form class="card vform" id="cardform" onsubmit="return false">
+  <h2>Product image</h2>
+  <p class="muted small">Pick a product from the knowledge base: its photo, name and details fill in by themselves. Change any text,
+    then download the picture. Made on our server: <b>no AI, no cost</b>.</p>
+
+  <div class="two">
+    <div>
+      <label>Product</label>
+      <details class="picker" id="picker">
+        <summary id="pick-label">Choose a product</summary>
+        <div class="pop">
+          <input type="search" id="pick-q" placeholder="Search products" autocomplete="off">
+          <div class="opts">
+          {% for p in products %}<label class="opt" data-q="{{ (p.name ~ ' ' ~ p.category)|lower }}" data-cat="{{ p.category|lower }}">
+            <input type="radio" name="pick" value="{{ p.id }}" data-name="{{ p.name }}" data-pic="{{ p.pic }}"
+                   data-details="{{ p.details }}" data-link="{{ p.link }}" {{ 'checked' if p.id == pid }}>
+            {% if p.pic %}<img src="{{ p.pic }}" alt="" loading="lazy" width="40" height="40">{% else %}<span class="noimg"></span>{% endif %}
+            <span>{{ p.name }}<small>{{ p.category }}{% if not p.pic %} · no picture{% endif %}</small></span></label>
+          {% else %}<p class="muted small" style="padding:10px">No products yet. They sync from Zoho every 6 hours.</p>{% endfor %}
+          </div>
+        </div>
+      </details>
+    </div>
+    <label>Category <select id="cat">
+      <option value="">All categories</option>
+      {% for c in categories %}<option value="{{ c|lower }}">{{ c }}</option>{% endfor %}</select></label>
+  </div>
+  <div class="chosen" id="chosen" hidden><img id="chosen-img" alt=""><span><b id="chosen-name"></b><br>
+    <a class="small" id="chosen-link" target="_blank" rel="noopener">Open on website</a></span></div>
+
+  <label>Use another photo <span class="muted small">(optional, instead of the product photo)</span>
+    <input type="file" id="photo" accept="image/*"></label>
+  <label>Title <input type="text" id="title" maxlength="{{ title_max }}" placeholder="Nickel Strip Plated 2P(32650)"></label>
+  <label>Details <span class="muted small">(optional)</span>
+    <input type="text" id="details" maxlength="{{ sub_max }}" placeholder="46.5x0.15 mm | CD 34.5 | with holder with slit"></label>
+  <div class="two">
+    <label>Size <select id="fmt">{% for k, v in formats.items() %}<option value="{{ k }}">{{ v[0] }}</option>{% endfor %}</select></label>
+    <label>Frame <select id="frame">{% for k, v in frames.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+  </div>
+
+  <p class="error small" id="err" hidden></p>
+  <div class="btns">
+    <button class="primary" type="button" id="download">Download PNG</button>
+    <button type="button" id="save">Save to product files</button>
+  </div>
+  <p class="muted small" id="note">"Save to product files" keeps the picture with the product in the
+    <a href="/kb/products">knowledge base</a>, so the WhatsApp agent can send it, and you can download it any time.</p>
+</form>
+
+<section class="card preview">
+  <h2>Preview</h2>
+  <img id="preview" alt="Product card preview" width="1080" height="1350">
+</section>
+</div>
+
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const picker = $("picker"), q = $("pick-q"), cat = $("cat"), opts = document.querySelectorAll(".picker .opt");
+  const err = $("err"), prev = $("preview");
+  let url = "", seq = 0, timer = null, lastBlob = null;
+
+  function current() { return document.querySelector('.picker input[name=pick]:checked'); }
+  function form() {
+    const fd = new FormData(), c = current();
+    fd.append("pid", c ? c.value : "");
+    fd.append("title", $("title").value); fd.append("details", $("details").value);
+    fd.append("fmt", $("fmt").value); fd.append("frame", $("frame").value);
+    const f = $("photo").files[0]; if (f) fd.append("photo", f);
+    return fd;
+  }
+  function showErr(t) { err.textContent = t || ""; err.hidden = !t; }
+  async function refresh() {
+    const my = ++seq; prev.classList.add("busy");
+    try {
+      const r = await fetch("/images/card/render", {method: "POST", body: form()});
+      if (!r.ok) throw new Error("Could not make the picture (" + r.status + ")");
+      const b = await r.blob();
+      if (my !== seq) return;
+      if (url) URL.revokeObjectURL(url);
+      lastBlob = b; url = URL.createObjectURL(b); prev.src = url; showErr("");
+    } catch (e) { if (my === seq) showErr(e.message); }
+    finally { if (my === seq) prev.classList.remove("busy"); }
+  }
+  function later() { clearTimeout(timer); timer = setTimeout(refresh, 350); }
+
+  function pick(c, fill) {
+    if (!c) { $("chosen").hidden = true; return; }
+    $("pick-label").textContent = c.dataset.name;
+    $("chosen").hidden = false; $("chosen-name").textContent = c.dataset.name;
+    $("chosen-img").src = c.dataset.pic || ""; $("chosen-img").hidden = !c.dataset.pic;
+    const l = $("chosen-link"); l.href = c.dataset.link || "#"; l.hidden = !c.dataset.link;
+    if (fill) { $("title").value = c.dataset.name.slice(0, {{ title_max }}); $("details").value = (c.dataset.details || "").slice(0, {{ sub_max }}); }
+  }
+  document.querySelectorAll('.picker input[name=pick]').forEach(c => c.addEventListener("change", () => {
+    pick(c, true); picker.open = false; refresh();
+  }));
+  function filter() {
+    const t = q.value.trim().toLowerCase(), k = cat.value;
+    opts.forEach(o => { o.hidden = (t && !o.dataset.q.includes(t)) || (k && o.dataset.cat !== k); });
+  }
+  q.addEventListener("input", filter);
+  cat.addEventListener("change", () => { filter(); picker.open = true; });
+  ["title", "details"].forEach(id => $(id).addEventListener("input", later));
+  ["fmt", "frame", "photo"].forEach(id => $(id).addEventListener("change", refresh));
+
+  $("download").addEventListener("click", async () => {
+    if (!current() && !$("photo").files[0] && !$("title").value.trim()) { showErr("Pick a product or add a photo and a title first"); return; }
+    await refresh();
+    if (!lastBlob) return;
+    const a = document.createElement("a"); a.href = url;
+    a.download = ($("title").value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "product-card") + ".png";
+    document.body.appendChild(a); a.click(); a.remove();
+  });
+  $("save").addEventListener("click", async () => {
+    const b = $("save"); b.disabled = true; showErr("");
+    try {
+      const r = await fetch("/images/card/save", {method: "POST", body: form()});
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "Could not save");
+      $("note").innerHTML = 'Saved. <a href="' + j.product + '">See it with the product</a> · <a href="' + j.file + '" target="_blank">open picture</a>';
+    } catch (e) { showErr(e.message); }
+    finally { b.disabled = false; }
+  });
+
+  const start = current();
+  if (start) pick(start, true);
+  refresh();
+})();
+</script>
+{% endblock %}
