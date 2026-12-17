@@ -1,0 +1,246 @@
+{% extends "base.html" %}{% block title %}Non-AI Video · Arambhika{% endblock %}{% block body %}
+<style>
+.slides{display:grid;gap:10px}
+.slide{display:grid;grid-template-columns:96px 1fr auto;gap:12px;align-items:start;border:1px solid var(--line);border-radius:8px;padding:10px;background:#fff}
+.slide img{width:96px;height:96px;object-fit:contain;background:#f3f4f6;border-radius:6px}
+.slide .lines{display:grid;gap:6px}
+.slide .lines input{width:100%}
+.slide .tools{display:flex;flex-direction:column;gap:4px}
+.slide .tools button{padding:2px 8px}
+.slide .src{font-size:12px;color:var(--muted)}
+.tracks{display:grid;gap:8px}
+.track{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fff}
+.vform label.track{flex-direction:row}
+.track input{width:auto;margin:0}
+.track .name{min-width:170px}
+.track audio{height:32px;max-width:260px}
+.total{font-weight:600}
+.total.bad{color:#b42318}
+</style>
+
+<section class="card brandbar">
+  <img src="/static/brand/logo-small.png" alt="Arambhika" width="137" height="38">
+  <span class="site">{{ settings.ad_website or 'www.arambhika.com' }} · WhatsApp / Call {{ settings.ad_phone or '93155 45821' }}</span>
+</section>
+
+<form class="card vform" id="nonai" onsubmit="return false">
+  <p class="muted small">Pictures with moving zoom, flashes and slide changes, your 3 lines on each picture, logo and website on top,
+    WhatsApp / Call at the bottom, and music. Made on our server: <b>no AI, no cost</b>, ready in 1 to 3 minutes. Never longer than {{ max_seconds }} seconds.</p>
+
+  <h2>1. Pictures</h2>
+  <div class="two">
+    <div>
+      <label>Product pictures (from Zoho)</label>
+      <details class="picker" id="picker">
+        <summary id="pick-label">Choose products</summary>
+        <div class="pop">
+          <input type="search" id="pick-q" placeholder="Search products" autocomplete="off">
+          <div class="opts">
+          {% for p in products %}<label class="opt" data-q="{{ (p.name ~ ' ' ~ p.category)|lower }}" data-cat="{{ p.category|lower }}">
+            <input type="checkbox" value="{{ p.id }}" data-name="{{ p.name }}" data-pic="{{ p.pic }}" {{ 'disabled' if not p.pic }}>
+            {% if p.pic %}<img src="{{ p.pic }}" alt="" loading="lazy" width="40" height="40">{% else %}<span class="noimg"></span>{% endif %}
+            <span>{{ p.name }}<small>{{ p.category }}{% if not p.pic %} · no picture{% endif %}</small></span></label>
+          {% else %}<p class="muted small" style="padding:10px">No products yet. They sync from Zoho every 6 hours.</p>{% endfor %}
+          </div>
+        </div>
+      </details>
+    </div>
+    <label>Category <select id="cat">
+      <option value="">All categories</option>
+      {% for c in categories %}<option value="{{ c|lower }}">{{ c }}</option>{% endfor %}</select></label>
+  </div>
+  <label>Your own pictures <span class="muted small">(pick as many times as you like)</span>
+    <input type="file" id="files" accept="image/*" multiple></label>
+
+  <div class="slides" id="slides"></div>
+  <p class="muted small" id="empty">No pictures yet. Tick products above or add your own. Up to {{ max_pictures }} pictures.</p>
+  <p class="muted small">Line 1 is big (name or headline), lines 2 and 3 are smaller details, e.g. "8 mm x 0.15 mm" or "For 18650 packs".
+    Each line fades in one after another. Leave a line empty to skip it. No price is shown unless you type one.</p>
+
+  <div class="row between">
+    <label class="check" style="flex-direction:row;align-items:center;gap:8px">Seconds per picture
+      <select name="per" id="per">{% for s in per_choices %}<option value="{{ s }}" {{ 'selected' if s == default_per }}>{{ s }} s</option>{% endfor %}</select></label>
+    <span class="small"><span class="total" id="total">0 s</span> <span class="muted">(with a {{ end_seconds|int }} s contact card at the end)</span></span>
+  </div>
+
+  <h2 id="music-pick">2. Music</h2>
+  <div class="tracks">
+    {% for t in tracks %}<label class="track"><input type="radio" name="music" value="{{ t.key }}" {{ 'checked' if loop.first }}>
+      <span class="name"><b>{{ t.label }}</b>{% if t.own %} <span class="tag">your file</span>{% endif %}<br><span class="muted small">{{ t.mood }}</span></span>
+      <audio src="{{ t.url }}" controls preload="none"></audio></label>{% endfor %}
+    <label class="track"><input type="radio" name="music" value=""> <span class="name"><b>No music</b></span></label>
+  </div>
+
+  <h2>3. YouTube</h2>
+  <div class="ytbox">
+    <div class="row between"><b>Video title, description and hashtags</b>
+      <button type="button" class="small" id="ytwrite">✨ Write with agent</button></div>
+    <p class="muted small" id="ytnote">Type them, or press "Write with agent" (uses a tiny bit of Claude credit). Left empty, simple ones are filled in for free. No prices.</p>
+    <label>Title <span class="muted small" id="tcount"></span>
+      <input name="title" id="yttitle" maxlength="100" placeholder="e.g. Nickel Strip, Cell Holders and BMS for 18650 packs #Shorts"></label>
+    <label>Description
+      <textarea name="description" id="ytdesc" rows="5" placeholder="What it is, who it is for, WhatsApp / Call, website"></textarea></label>
+    <label>Hashtags <span class="muted small" id="hcount"></span>
+      <textarea name="hashtags" id="ythash" rows="3" placeholder="#Shorts #Arambhika #NickelStrip #LithiumIonBattery …"></textarea></label>
+  </div>
+
+  <p class="error small" id="err" hidden></p>
+  <div class="row between">
+    <span class="small muted">It goes to the <a href="/videos/library">Library</a>; schedule it from there.</span>
+    <button class="primary" id="go" type="button">Make video</button>
+  </div>
+</form>
+
+<section class="card" id="music">
+  <h2>Change a music track</h2>
+  <p class="muted small">The 5 tracks above were made for us (our own music, free to use on YouTube). To use other music, upload it
+    in place of a track: new videos then use your file. Only use music you are allowed to use (for example from the
+    YouTube Audio Library, marked "no attribution required").</p>
+  {% for t in tracks %}<form class="row" method="post" action="/videos/music/{{ t.key }}" enctype="multipart/form-data" style="gap:8px;margin:6px 0">
+    <span style="min-width:150px">{{ t.label }}{% if t.own %} <span class="tag">your file</span>{% endif %}</span>
+    <input type="file" name="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg" required>
+    <button class="small">Replace</button></form>
+    {% if t.own %}<form method="post" action="/videos/music/{{ t.key }}/reset" class="inline"><button class="link small">Use the built-in {{ t.label }} again</button></form>{% endif %}
+  {% endfor %}
+</section>
+
+<script>
+(function () {
+  const MAX = {{ max_pictures }}, MAXS = {{ max_seconds }}, END = {{ end_seconds }}, MINPER = {{ min_per }}, LMAX = {{ line_max }};
+  let items = [];   // {kind: 'product'|'upload', id, file, name, thumb, lines: [3]}
+  const list = document.getElementById("slides"), empty = document.getElementById("empty");
+  const per = document.getElementById("per"), total = document.getElementById("total");
+  const err = document.getElementById("err"), go = document.getElementById("go");
+  const label = document.getElementById("pick-label");
+
+  function seconds() {
+    const n = items.length;
+    if (!n) return [0, 0];
+    const p = Math.max(MINPER, Math.min(+per.value, (MAXS - END) / n));
+    return [p, Math.round((n * p + END) * 10) / 10];
+  }
+  function draw() {
+    list.innerHTML = "";
+    items.forEach((it, i) => {
+      const row = document.createElement("div"); row.className = "slide";
+      const img = document.createElement("img"); img.src = it.thumb; img.alt = "";
+      const lines = document.createElement("div"); lines.className = "lines";
+      const src = document.createElement("div"); src.className = "src";
+      src.textContent = (i + 1) + ". " + (it.kind === "product" ? "Product: " + it.name : "Your picture: " + it.name);
+      lines.appendChild(src);
+      ["Line 1 (big): name or headline", "Line 2: detail", "Line 3: detail"].forEach((ph, k) => {
+        const inp = document.createElement("input"); inp.maxLength = LMAX; inp.placeholder = ph; inp.value = it.lines[k];
+        inp.addEventListener("input", () => { it.lines[k] = inp.value; });
+        lines.appendChild(inp);
+      });
+      const tools = document.createElement("div"); tools.className = "tools";
+      [["↑", -1, "Move up"], ["↓", 1, "Move down"]].forEach(([t, d, title]) => {
+        const b = document.createElement("button"); b.type = "button"; b.className = "small"; b.textContent = t; b.title = title;
+        b.disabled = (d < 0 && i === 0) || (d > 0 && i === items.length - 1);
+        b.onclick = () => { const j = i + d; [items[i], items[j]] = [items[j], items[i]]; draw(); };
+        tools.appendChild(b);
+      });
+      const x = document.createElement("button"); x.type = "button"; x.className = "small"; x.textContent = "✕"; x.title = "Remove";
+      x.onclick = () => { remove(i); };
+      tools.appendChild(x);
+      row.append(img, lines, tools);
+      list.appendChild(row);
+    });
+    empty.hidden = items.length > 0;
+    const [p, t] = seconds();
+    total.textContent = items.length ? items.length + " pictures, " + (Math.round(p * 10) / 10) + " s each, " + t + " s in all" : "0 s";
+    total.className = "total" + (items.length > MAX ? " bad" : "");
+    go.disabled = !items.length || items.length > MAX;
+    const ticked = items.filter(it => it.kind === "product").length;
+    label.textContent = ticked ? ticked + " products chosen" : "Choose products";
+  }
+  function remove(i) {
+    const it = items[i];
+    if (it.kind === "product") { const c = document.querySelector('.picker input[value="' + CSS.escape(it.id) + '"]'); if (c) c.checked = false; }
+    items.splice(i, 1); draw();
+  }
+  function full() { if (items.length >= MAX) { err.hidden = false; err.textContent = "Up to " + MAX + " pictures in one video."; return true; } return false; }
+
+  document.querySelectorAll('.picker input[type=checkbox]').forEach(c => c.addEventListener("change", () => {
+    err.hidden = true;
+    if (c.checked) {
+      if (full()) { c.checked = false; return; }
+      items.push({kind: "product", id: c.value, name: c.dataset.name, thumb: c.dataset.pic, lines: [c.dataset.name.slice(0, LMAX), "", ""]});
+    } else {
+      items = items.filter(it => !(it.kind === "product" && it.id === c.value));
+    }
+    draw();
+  }));
+  document.getElementById("files").addEventListener("change", e => {
+    err.hidden = true;
+    for (const f of e.target.files) {
+      if (full()) break;
+      items.push({kind: "upload", file: f, name: f.name, thumb: URL.createObjectURL(f), lines: ["", "", ""]});
+    }
+    e.target.value = "";
+    draw();
+  });
+  per.addEventListener("change", draw);
+
+  const q = document.getElementById("pick-q"), opts = document.querySelectorAll(".picker .opt");
+  const cat = document.getElementById("cat"), picker = document.getElementById("picker");
+  function filter() { const t = q.value.toLowerCase().trim(), c = cat.value;
+    opts.forEach(o => { o.style.display = (!t || o.dataset.q.includes(t)) && (!c || o.dataset.cat === c) ? "" : "none"; }); }
+  q.addEventListener("input", filter);
+  cat.addEventListener("change", () => { filter(); picker.open = true; });
+
+  // YouTube details
+  const yt = {title: document.getElementById("yttitle"), desc: document.getElementById("ytdesc"), hash: document.getElementById("ythash")};
+  const tcount = document.getElementById("tcount"), hcount = document.getElementById("hcount");
+  const ytnote = document.getElementById("ytnote"), ytbtn = document.getElementById("ytwrite");
+  function ytcounts() {
+    tcount.textContent = yt.title.value.length ? yt.title.value.length + " / 100" : "";
+    const n = (yt.hash.value.match(/#?[^\s#,]+/g) || []).length;
+    hcount.textContent = n ? n + " hashtags" : "";
+  }
+  Object.values(yt).forEach(el => el.addEventListener("input", ytcounts));
+  ytbtn.addEventListener("click", async () => {
+    const name = yt.title.value.trim() || (items.find(it => it.lines[0].trim()) || {lines: [""]}).lines[0].trim();
+    if (!name && !items.length) { ytnote.textContent = "Add pictures and their lines first."; return; }
+    ytbtn.disabled = true; ytnote.textContent = "The agent is writing them (about 10 seconds)…";
+    const fd = new FormData();
+    fd.append("name", name);
+    fd.append("script", items.map(it => it.lines.filter(Boolean).join(", ")).filter(Boolean).join(". "));
+    items.filter(it => it.kind === "product").forEach(it => fd.append("product_ids", it.id));
+    try {
+      const r = await fetch("/videos/details-draft", {method: "POST", body: fd});
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "failed");
+      yt.title.value = d.title; yt.desc.value = d.description; yt.hash.value = d.hashtags;
+      ytnote.textContent = "Written by the agent. Change anything you like.";
+    } catch (e) { ytnote.textContent = "Could not write them now (" + e.message + "). Type them, or leave empty for simple ones."; }
+    ytbtn.disabled = false; ytcounts();
+  });
+
+  go.addEventListener("click", async () => {
+    if (!items.length) return;
+    go.disabled = true; go.textContent = "Sending…"; err.hidden = true;
+    const fd = new FormData(), plan = [];
+    let up = 0;
+    items.forEach(it => {
+      if (it.kind === "product") plan.push({kind: "product", id: it.id, lines: it.lines});
+      else { plan.push({kind: "upload", index: up++, lines: it.lines}); fd.append("images", it.file, it.name); }
+    });
+    fd.append("plan", JSON.stringify(plan));
+    fd.append("per", per.value);
+    fd.append("music", (document.querySelector('input[name=music]:checked') || {value: ""}).value);
+    fd.append("title", yt.title.value); fd.append("description", yt.desc.value); fd.append("hashtags", yt.hash.value);
+    try {
+      const r = await fetch("/videos/nonai", {method: "POST", body: fd});
+      const d = await r.json().catch(() => ({error: "The server did not answer properly (" + r.status + ")"}));
+      if (!r.ok || !d.go) throw new Error(d.error || "failed");
+      location.href = d.go;
+    } catch (e) {
+      err.hidden = false; err.textContent = "Could not start the video: " + e.message;
+      go.disabled = false; go.textContent = "Make video";
+    }
+  });
+  draw(); ytcounts();
+})();
+</script>
+{% endblock %}

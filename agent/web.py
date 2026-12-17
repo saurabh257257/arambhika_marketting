@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import (auth, brain, config, core, costs, db, faces, guard, jobs, tools, library, media, replies, studio, thumbs, video, whatsapp,
+from . import (auth, brain, config, core, costs, db, faces, guard, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
                youtube, ytmeta, zoho)
 
 log = logging.getLogger("agent")
@@ -201,6 +201,8 @@ async def lifespan(app: FastAPI):
         unfinished = [r["id"] for r in c.execute("SELECT id FROM videos WHERE ad_status='making' AND status='ready'")]
     for vid in unfinished:
         video.start_ad(vid)
+    for vid in nonai.pending():   # picture videos cut short by a restart: make them again (no cost)
+        _spawn(nonai.make(vid))
     tasks = [asyncio.create_task(_product_loop()), asyncio.create_task(_video_loop()),
              asyncio.create_task(_webhook_loop()), asyncio.create_task(_warm_heygen())]
     db.log("system", f"Agent started (version {VERSION})")
@@ -872,7 +874,7 @@ async def video_details(vid: int, title: str = Form(...), description: str = For
 @app.post("/videos/{vid}/publish")
 async def video_publish(vid: int, version: str = Form("ad")):
     v = video.get(vid)
-    if not v or v["status"] not in ("ready", "failed") or not v["heygen_id"]:
+    if not v or v["status"] not in ("ready", "failed") or not (v["heygen_id"] or video.library_file(vid)):
         return back("/videos/library", "This video can't be posted now")
     if v["ad_status"] == "making" and version != "plain":
         return back(f"/videos/library#v{vid}", "The ad version is still being made. Wait a few minutes, then post.")
@@ -1014,6 +1016,73 @@ async def video_create(name: str = Form(""), price: str = Form(""), script: str 
     return back(f"/videos/library#v{vid}", "Making the video. It takes 5 to 15 minutes and then shows here, ready to schedule.")
 
 
+# ----- Videos > Non-AI Video: pictures, 3 lines each, brand strips and music; no Claude or HeyGen -----
+
+@app.get("/videos/nonai", response_class=HTMLResponse)
+async def video_nonai_page(request: Request):
+    products = studio.products_for_picker()
+    return render(request, "video_nonai.html", products=products, categories=studio.categories(products),
+                  tracks=nonai.tracks(), per_choices=nonai.PER_CHOICES, default_per=nonai.DEFAULT_PER,
+                  max_pictures=nonai.MAX_PICTURES, max_seconds=int(slideshow.MAX_SECONDS),
+                  end_seconds=slideshow.END_SECONDS, min_per=slideshow.MIN_PER, line_max=nonai.LINE_MAX)
+
+
+@app.post("/videos/nonai")
+async def video_nonai_create(title: str = Form(""), description: str = Form(""), hashtags: str = Form(""),
+                             music: str = Form(""), per: int = Form(nonai.DEFAULT_PER), plan: str = Form("[]"),
+                             images: list[UploadFile] = File([])):
+    """Answers with JSON: the page sends it with fetch so pictures picked in several goes all arrive."""
+    try:
+        slides = json.loads(plan or "[]")
+        if not isinstance(slides, list):
+            raise ValueError
+    except ValueError:
+        return JSONResponse({"error": "Something went wrong with the picture list. Reload the page."}, status_code=400)
+    uploads = []
+    for f in images or []:
+        data = await f.read(library.MAX_BYTES + 1) if f and f.filename else b""
+        uploads.append(data if data and len(data) <= library.MAX_BYTES else b"")
+    try:
+        vid = nonai.create(title, description, hashtags, slides, uploads, music, per)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    _spawn(nonai.make(vid))
+    return {"go": f"/videos/library?msg=Making+the+video.+It+takes+1+to+3+minutes.#v{vid}"}
+
+
+@app.get("/videos/music/{key}")
+async def video_music(key: str):
+    path = nonai.track_path(key)
+    if not path or not path.exists():
+        return PlainTextResponse("not found", status_code=404)
+    return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/videos/music/{key}")
+async def video_music_replace(key: str, file: UploadFile = File(None)):
+    try:
+        data = await file.read(nonai.MUSIC_MAX_BYTES + 1) if file and file.filename else b""
+        nonai.replace_track(key, file.filename if file else "", data)
+    except ValueError as e:
+        return back("/videos/nonai#music", str(e))
+    return back("/videos/nonai#music", "Track replaced with your file. New videos use it.")
+
+
+@app.post("/videos/music/{key}/reset")
+async def video_music_reset(key: str):
+    nonai.reset_track(key)
+    return back("/videos/nonai#music", "Built-in track back")
+
+
+@app.get("/videos/{vid}/progress")
+async def video_progress(vid: int):
+    v = video.get(vid)
+    if not v:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return {"status": v["status"], "percent": nonai.progress(vid) if v["status"] == "making" else 100,
+            "waiting": nonai.queue_position(vid)}
+
+
 @app.get("/videos/library", response_class=HTMLResponse)
 async def video_library(request: Request):
     return render(request, "video_library.html", lib=studio.library_rows(), status_words=VIDEO_STATUS)
@@ -1033,10 +1102,10 @@ async def video_file(vid: int):
 @app.post("/videos/{vid}/retry")
 async def video_retry(vid: int):
     v = video.get(vid)
-    if not v or (v["source"] or "") != "custom" or v["status"] != "failed":
+    if not v or (v["source"] or "") not in ("custom", nonai.SOURCE) or v["status"] != "failed":
         return back("/videos/library", "This video can't be made again")
-    video.update(vid, status="making", error="")
-    _spawn(studio.make(vid))
+    video.update(vid, status="making", error="", progress="0")
+    _spawn(nonai.make(vid) if v["source"] == nonai.SOURCE else studio.make(vid))
     return back(f"/videos/library#v{vid}", "Trying again")
 
 

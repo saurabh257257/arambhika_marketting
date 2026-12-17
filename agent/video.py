@@ -66,7 +66,8 @@ def init() -> None:
         # ad version: '' | making | done | failed. Create page videos: source='custom', price he typed, own
         # pictures (file names under images_dir), hold = presenter holds the product, hold_look = that HeyGen look.
         for col in ("ad_status", "ad_error", "ad_facts", "source", "price", "images", "hold", "hold_look",
-                    "product_ids", "avatar_id", "engine"):
+                    "product_ids", "avatar_id", "engine",
+                    "slides", "music", "per", "progress"):   # Non-AI picture videos (nonai.py), source='slides'
             if col not in cols:
                 c.execute(f"ALTER TABLE videos ADD COLUMN {col} TEXT DEFAULT ''")
 
@@ -671,7 +672,7 @@ async def refresh_video_url(vid: int) -> str:
 async def publish(vid: int, plain: bool = False) -> None:
     """Post on YouTube: the ad version when there is one (unless plain), else HeyGen's captioned video."""
     v = get(vid)
-    if v["status"] not in ("ready", "failed") or not v["heygen_id"]:
+    if v["status"] not in ("ready", "failed") or not (v["heygen_id"] or library_file(vid)):
         return
     update(vid, status="uploading", error="")
     try:

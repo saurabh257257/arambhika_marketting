@@ -323,7 +323,7 @@ def library_rows() -> dict[str, list]:
         making = c.execute("SELECT * FROM videos WHERE status IN ('making','rendering','uploading') OR "
                            "(status='ready' AND ad_status='making') ORDER BY id DESC").fetchall()
         done = c.execute("SELECT * FROM videos WHERE (status='ready' AND COALESCE(ad_status,'')!='making') OR "
-                         "status='published' OR (status='failed' AND (video_url!='' OR source='custom')) "
+                         "status='published' OR (status='failed' AND (video_url!='' OR source IN ('custom','slides'))) "
                          "ORDER BY id DESC LIMIT 100").fetchall()
         posts = [dict(r) for r in c.execute("SELECT * FROM video_posts WHERE status!='cancelled' ORDER BY post_at")]
     by_video: dict[int, list] = {}
@@ -407,6 +407,6 @@ def restart_cleanup() -> None:
     """Work cut short by a restart: tell him, so he can press Try again."""
     with db.connect() as c:
         c.execute("UPDATE videos SET status='failed', error='Stopped by a server restart. Press Try again.' "
-                  "WHERE status='making'")
+                  "WHERE status='making' AND COALESCE(source,'')!='slides'")   # picture videos start again
         c.execute("UPDATE video_posts SET status='failed', result='Server restarted during the upload. Check YouTube "
                   "before scheduling it again.' WHERE status='posting'")
