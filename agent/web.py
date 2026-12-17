@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import (auth, brain, config, core, db, guard, jobs, tools, library, replies, studio, thumbs, video, whatsapp,
+from . import (auth, brain, config, core, db, faces, guard, jobs, tools, library, replies, studio, thumbs, video, whatsapp,
                youtube, zoho)
 
 log = logging.getLogger("agent")
@@ -130,6 +130,8 @@ async def _video_loop() -> None:
             await jobs.tick()
             if n % 360 == 0 and config.is_set("YOUTUBE_REFRESH_TOKEN"):
                 await video.refresh_stats()
+            if n % 5 == 0:
+                _check_faces()
         except Exception as e:
             log.exception("video loop")
             db.log("error", f"Video loop: {e}")
@@ -283,6 +285,17 @@ def _spawn(coro) -> None:
 # and then only a few seconds. A fetch is never cancelled half way, so the next visit has the result.
 
 CHOICES_TTL = 6 * 3600
+
+
+def _check_faces() -> int:
+    """Start checking presenter photos for Indian looks in the background. Returns how many are still unchecked."""
+    looks = (video._choices_cache.get("data") or ([], []))[0]
+    if not looks or not config.is_set("ANTHROPIC_API_KEY"):
+        return 0
+    left = len(faces.pending(looks))
+    if left:
+        _refresh("faces", lambda: faces.check(looks))
+    return left
 _running: dict[str, asyncio.Task] = {}
 _fast_cache: dict[str, tuple[float, object]] = {}
 _last_error: dict[str, str] = {}
@@ -929,6 +942,7 @@ async def video_create_page(request: Request):
     presenters: list = []
     if config.is_set("HEYGEN_API_KEY"):   # Indian-looking presenters, cheapest first (saved copy, no waiting)
         (looks, voices), _ = await _heygen_lists()
+        _check_faces()
         presenters = video.shortlist(looks, voices, db.get_setting("heygen_avatar_id") or "")[0]
     return render(request, "video_create.html", products=products, categories=studio.categories(products),
                   presenter=_presenter(), presenters=presenters, current_avatar=db.get_setting("heygen_avatar_id") or "",
@@ -1027,10 +1041,34 @@ async def video_setup(request: Request, refresh: str = ""):
         await _heygen_lists(force=True)
         return back("/videos/setup", "Reloading the lists from HeyGen in the background. Refresh this page in a minute or two.")
     (avatars, voices), err = await _heygen_lists()
+    checking = _check_faces()
     avatars, voices = video.shortlist(avatars, voices, db.get_setting("heygen_avatar_id") or "",
                                       db.get_setting("heygen_voice_id") or "")
+    making = bool(_running.get("new_presenter") and not _running["new_presenter"].done())
     return render(request, "video_setup.html", avatars=avatars, voices=voices, err=err, engine_names=video.ENGINE_NAMES,
-                  reloading=bool(_running.get("heygen_choices") and not _running["heygen_choices"].done()))
+                  reloading=bool(_running.get("heygen_choices") and not _running["heygen_choices"].done()),
+                  checking=checking, making=making, new_prompt=video.NEW_PRESENTER_PROMPT,
+                  new_error=_last_error.get("new_presenter", ""))
+
+
+@app.post("/videos/presenter/new")
+async def video_presenter_new(description: str = Form(""), photo: UploadFile | None = File(None),
+                              agree: str = Form("")):
+    if not config.is_set("HEYGEN_API_KEY"):
+        return back("/videos/setup", "HeyGen key missing (Keys page)")
+    if _running.get("new_presenter") and not _running["new_presenter"].done():
+        return back("/videos/setup#new-presenter", "A presenter is already being made. Refresh in a few minutes.")
+    data = None
+    if photo is not None and photo.filename:
+        if agree != "1":
+            return back("/videos/setup#new-presenter", "Tick the box to confirm the person in the photo agreed")
+        data = await photo.read(library.MAX_BYTES + 1)
+        if not data or len(data) > library.MAX_BYTES:
+            return back("/videos/setup#new-presenter", "That photo is empty or too big")
+    _refresh("new_presenter", lambda: video.make_presenter(description, data))
+    db.log("video", "Asked HeyGen for our own Indian presenter (" + ("from a photo" if data else "from a description") + ")")
+    return back("/videos/setup#new-presenter", "HeyGen is making the presenter (about $1.32 once). It takes a few "
+                "minutes; it is then chosen for new videos and shows first in the list.")
 
 
 @app.post("/videos/setup")

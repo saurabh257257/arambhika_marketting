@@ -361,15 +361,116 @@ def test_picker_shows_only_cheap_indian_presenters_and_hinglish_voices(monkeypat
     fake_heygen(monkeypatch)
     db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
     avatars, voices = asyncio.run(video.heygen_choices())
-    many = avatars + [dict(avatars[1], id=f"r{i}", name=f"Rahul {i}") for i in range(15)]
+    many = avatars + [dict(avatars[0], id=f"r{i}", name=f"Rahul {i}", group=f"g{i}") for i in range(15)]
     a, v = video.shortlist(many, voices)
     assert len(a) == 10 and all(x["cheap"] for x in a)
     a, _ = video.shortlist(avatars, voices)
-    assert [x["id"] for x in a] == ["a_rahul", "a_leo", "a_tom"]  # under 3 at the cheapest level, so dearer ones follow
+    assert [x["id"] for x in a] == ["a_rahul", "a_leo"]  # Tom is not Indian: never used to fill the list
     assert {x["id"] for x in v} == {"v_prabhat", "v_kunal", "v_madhur"}
     with TestClient(web.app, base_url="https://testserver") as client:
         client.post("/login", data={"password": "abcdefghij"})
         page = client.get("/videos/setup").text
         assert "Rahul Business Suit" in page and "Anna in Office" not in page
-        assert page.index("Rahul Business Suit") < page.index("Tom Casual")  # cheapest first
+        assert page.index("Rahul Business Suit") < page.index("Leo")  # cheapest first
+        assert "Tom Casual" not in page and "make our own Indian presenter" in page
         assert "Madhur" in page and "Jenny" not in page and "Guy" not in page
+
+
+def _jpeg() -> bytes:
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (60, 90), (120, 90, 70)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def test_presenter_photos_checked_by_claude_decide_the_picker(monkeypatch):
+    from types import SimpleNamespace
+    from agent import faces
+    looks = []
+    for i, (name, group) in enumerate([("Anton Office 1", "g_anton"), ("Anton Office 2", "g_anton"),
+                                       ("Nikhil Front", "g_nikhil"), ("Kabir Desk 1", "g_kabir"),
+                                       ("Kabir Desk 2", "g_kabir"), ("Kabir Desk 3", "g_kabir"),
+                                       ("Priya", "g_priya")]):
+        looks.append({"id": f"l{i}", "name": name, "group": group, "gender": "female" if name == "Priya" else "male",
+                      "image": f"https://img/{i}.jpg", "tags": [], "voice_name": "", "fit": 2, "cost_rank": 0,
+                      "cheap": True, "cost": "about $0.50"})
+    # Before any photo is checked, Indian names count and are marked as a guess; Anton is never a filler.
+    a, _ = video.shortlist(looks, [])
+    assert [x["name"] for x in a] == ["Kabir Desk 1", "Kabir Desk 2", "Nikhil Front"] and all(x["guess"] for x in a)
+
+    fetched = []
+
+    def handler(request: httpx.Request):
+        fetched.append(str(request.url))
+        return httpx.Response(200, content=_jpeg(), headers={"content-type": "image/jpeg"})
+    real = httpx.AsyncClient
+    monkeypatch.setattr(faces.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler)))
+    asked = []
+
+    async def ask(params):
+        content = params["messages"][0]["content"]
+        asked.append(sum(1 for c in content if c["type"] == "image"))
+        # photo order: Anton, Nikhil, Kabir (one per person, women skipped)
+        items = [{"photo": 1, "indian": False}, {"photo": 2, "indian": True}, {"photo": 3, "indian": True}]
+        return SimpleNamespace(content=[SimpleNamespace(type="tool_use", input={"items": items})],
+                               usage=SimpleNamespace(input_tokens=500, output_tokens=40))
+    monkeypatch.setattr(faces, "_ask", ask)
+    assert len(faces.pending(looks)) == 3
+    assert asyncio.run(faces.check(looks)) == 3
+    assert asked == [3] and len(fetched) == 3 and faces.pending(looks) == []
+    a, _ = video.shortlist(looks, [])
+    assert [x["name"] for x in a] == ["Kabir Desk 1", "Kabir Desk 2", "Nikhil Front"]  # two looks per person at most
+    assert not any(x["guess"] for x in a)
+    # Claude's answer beats the name: an "Anton" who looks Indian is shown, a "Nikhil" who doesn't is not.
+    faces.mark(looks[0], True)
+    faces.mark(looks[2], False)
+    assert [x["name"] for x in video.shortlist(looks, [])[0]] == ["Anton Office 1", "Anton Office 2", "Kabir Desk 1",
+                                                                  "Kabir Desk 2"]
+    with db.connect() as c:
+        assert c.execute("SELECT task FROM usage").fetchone()["task"] == "presenter_check"
+
+
+def test_make_our_own_indian_presenter(monkeypatch):
+    from agent import faces
+    config.set_values({"HEYGEN_API_KEY": "hg"})
+    monkeypatch.setattr(video, "NEW_PRESENTER_POLL", 0)
+    sent, polls = [], []
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/v3/avatars" and request.method == "POST":
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"data": {"avatar_item": {"id": "own1", "name": "Arambhika presenter",
+                                                                      "group_id": "g_own", "status": "processing"}}})
+        if request.url.path == "/v3/avatars/looks/own1":
+            polls.append(1)
+            return httpx.Response(200, json={"data": {"id": "own1", "name": "Arambhika presenter", "group_id": "g_own",
+                                                      "status": "completed", "supported_api_engines": ["avatar_iii", "avatar_iv"]}})
+        r = heygen_lists(request)
+        if r is not None:
+            return r
+        raise AssertionError(request.url)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(video.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler)))
+    new = asyncio.run(video.make_presenter())
+    assert new["id"] == "own1" and db.get_setting("heygen_avatar_id") == "own1" and polls == [1]
+    assert sent[0]["type"] == "prompt" and "Indian man" in sent[0]["prompt"] and "avatar_id" not in sent[0]
+    assert faces.verdict({"id": "own1", "group": "g_own"}) is True
+    asyncio.run(video.make_presenter(photo=_jpeg()))
+    assert sent[1]["type"] == "photo" and sent[1]["file"]["type"] == "base64"
+
+
+def test_new_presenter_photo_needs_consent(monkeypatch):
+    from fastapi.testclient import TestClient
+    from agent import auth, web
+    config.set_values({"HEYGEN_API_KEY": "hg"})
+    fake_heygen(monkeypatch)
+    started = []
+    monkeypatch.setattr(web, "_refresh", lambda key, make: started.append(key))
+    db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        r = client.post("/videos/presenter/new", files={"photo": ("me.jpg", _jpeg(), "image/jpeg")})
+        assert "agreed" in r.text and "new_presenter" not in started
+        client.post("/videos/presenter/new", data={"description": "Indian man"})
+        assert "new_presenter" in started

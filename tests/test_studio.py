@@ -216,7 +216,7 @@ def test_slow_heygen_never_blocks_pages_and_lists_survive_restart(monkeypatch):
         assert time.perf_counter() - t < 12        # each waits at most a few seconds, not for HeyGen
         assert len(calls) == 1                     # one background fetch, shared by both pages
     # A saved copy from the last run shows at once, with no HeyGen call at all.
-    looks = [{"id": "a_saved", "name": "Saved Presenter", "gender": "male", "image": "https://img/s.jpg", "tags": [],
+    looks = [{"id": "a_saved", "name": "Arjun Saved Presenter", "gender": "male", "image": "https://img/s.jpg", "tags": [],
               "fit": 6, "cost_rank": 0, "cost": "about $0.50", "voice_name": ""}]
     video._save_choices(looks, [])
     video._choices_cache.clear()
@@ -227,7 +227,7 @@ def test_slow_heygen_never_blocks_pages_and_lists_survive_restart(monkeypatch):
         t = time.perf_counter()
         page = client.get("/videos/create").text
         assert time.perf_counter() - t < 2
-        assert "Saved Presenter" in page and "/thumb/avatar/a_saved" in page
+        assert "Arjun Saved Presenter" in page and "/thumb/avatar/a_saved" in page
         assert calls == []
 
 
