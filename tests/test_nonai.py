@@ -26,9 +26,13 @@ def _setup():
 
 
 def _probe(path) -> dict:
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height",
-                          "-of", "json", str(path)], capture_output=True, text=True, check=True).stdout
-    return json.loads(out)
+    """Duration, size and streams from `ffmpeg -i` (CI has ffmpeg from imageio-ffmpeg, but no ffprobe)."""
+    import re
+    err = subprocess.run([slideshow.ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
+    h, m, sec = re.search(r"Duration: (\d+):(\d+):([\d.]+)", err).groups()
+    size = re.search(r"Video: .*?(\d{3,4})x(\d{3,4})", err)
+    return {"duration": int(h) * 3600 + int(m) * 60 + float(sec), "size": (int(size[1]), int(size[2])),
+            "audio": "Audio:" in err}
 
 
 def test_timing_never_over_30_seconds():
@@ -64,10 +68,8 @@ def test_render_makes_vertical_video_with_music(tmp_path):
            "music": str(nonai.MUSIC_DIR / "2-calm-factory.m4a"), "slides": [{"path": str(a), "lines": ["Hi", "", ""]}]}
     slideshow.render(job)
     info = _probe(out)
-    assert {s["codec_type"] for s in info["streams"]} == {"video", "audio"}
-    v = next(s for s in info["streams"] if s["codec_type"] == "video")
-    assert (v["width"], v["height"]) == (1080, 1920)
-    assert abs(float(info["format"]["duration"]) - 4.0) < 0.2
+    assert info["audio"] and info["size"] == (1080, 1920)
+    assert abs(info["duration"] - 4.0) < 0.2
     assert (tmp_path / "p.txt").read_text() == "100"
 
 
@@ -120,7 +122,7 @@ def test_non_ai_page_create_make_and_post(monkeypatch):
     v = video.get(vid)
     assert v["status"] == "ready" and v["ad_status"] == "done", v["error"]
     assert video.library_file(vid) == video.ad_path(vid)
-    assert abs(float(_probe(video.ad_path(vid))["format"]["duration"]) - 8.0) < 0.2   # 2 x 3 s + 2 s end card
+    assert abs(_probe(video.ad_path(vid))["duration"] - 8.0) < 0.2   # 2 x 3 s + 2 s end card
     assert v["title"].endswith("#Shorts") and "93155 45821" in v["description"] and "Shorts" in json.loads(v["tags"])
     assert json.loads(v["images"]) == ["up1.jpg", "p2.jpg"]
 
