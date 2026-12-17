@@ -1,7 +1,11 @@
 """Zoho Commerce product sync (read-only)."""
 from __future__ import annotations
 
+import html
+import json
+import re
 import time
+from urllib.parse import quote
 
 import httpx
 
@@ -47,56 +51,209 @@ async def access_token() -> str:
     return data["access_token"]
 
 
+DEFAULT_EXCLUDED = "BMS, Cells"   # Saurabh (17 Dec): the agent must not offer cells or BMS
+
+
+def excluded_names() -> set[str]:
+    raw = db.get_setting("kb_exclude_categories") or DEFAULT_EXCLUDED
+    return {x.strip().lower() for x in raw.split(",") if x.strip()}
+
+
+def category_tree(categories: list[dict]) -> tuple[dict[str, str], set[str]]:
+    """(category id -> "Parent > Child" path, ids of excluded categories and everything under them)."""
+    by_id = {str(c.get("category_id")): c for c in categories}
+    names = excluded_names()
+
+    def chain(cid: str) -> list[dict]:
+        out, seen = [], set()
+        while cid in by_id and cid not in seen and cid != "-1":
+            seen.add(cid)
+            out.append(by_id[cid])
+            cid = str(by_id[cid].get("parent_category_id") or "")
+        return out[::-1]
+
+    paths, excluded = {}, set()
+    for cid in by_id:
+        ch = chain(cid)
+        paths[cid] = " > ".join(c.get("name", "") for c in ch)
+        # Match whole category names only, so "Cell Holder" is NOT caught by "Cells".
+        if any((c.get("name") or "").strip().lower() in names for c in ch):
+            excluded.add(cid)
+    return paths, excluded
+
+
+async def _get(client: httpx.AsyncClient, path: str, headers: dict, params: dict) -> dict:
+    base = f"https://commerce.zoho.{db.get_setting('zoho_domain')}/store/api/v1/{path}"
+    r = await client.get(base, params=params, headers=headers)
+    data = r.json()
+    if r.status_code >= 400 or data.get("code", 0) != 0:
+        raise RuntimeError(f"Zoho Commerce error: {data.get('message', r.text[:200])}")
+    return data
+
+
+SITE = "https://www.arambhika.com"
+
+
+def site_slug(name: str) -> str:
+    """arambhika.com builds each product page address from the product name (checked on all 265 live pages)."""
+    return re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
+
+
+async def site_pages(client: httpx.AsyncClient) -> dict[str, list[str]] | None:
+    """Live product pages of arambhika.com and their pictures, from its product sitemap. None if unreachable."""
+    try:
+        r = await client.get(f"{SITE}/product-sitemap.xml", timeout=30)
+        if r.status_code != 200:
+            return None
+        pages: dict[str, list[str]] = {}
+        for block in re.findall(r"<url>(.*?)</url>", r.text, re.S):
+            m = re.search(r"<loc>https?://[^<]*/product/([^<]+)</loc>", block)
+            if m:
+                pages[m.group(1).strip()] = [html.unescape(x) for x in re.findall(r"<image:loc>([^<]+)</image:loc>", block)]
+        return pages or None
+    except httpx.HTTPError:
+        return None
+
+
 async def sync_products() -> int:
     token = await access_token()
     org = db.get_setting("zoho_org_id")
-    base = f"https://commerce.zoho.{db.get_setting('zoho_domain')}/store/api/v1/products"
     headers = {"Authorization": f"Zoho-oauthtoken {token}", "X-com-zoho-store-organizationid": str(org)}
-    page, total = 1, 0
+    page, total, skipped = 1, 0, 0
     seen: set[str] = set()
+    skipped_cats: dict[str, int] = {}
+    no_page: list[str] = []
     async with httpx.AsyncClient(timeout=60) as client:
+        cats = (await _get(client, "categories", headers, {"per_page": 5000})).get("categories", [])
+        paths, excluded = category_tree(cats)
+        site = await site_pages(client)
         while page < 50:
-            r = await client.get(base, params={"page": page, "per_page": 200}, headers=headers)
-            data = r.json()
-            if r.status_code >= 400 or data.get("code", 0) != 0:
-                raise RuntimeError(f"Zoho Commerce error: {data.get('message', r.text[:200])}")
+            data = await _get(client, "products", headers, {"page": page, "per_page": 200})
             rows = data.get("products", [])
             with db.connect() as c:
                 for p in rows:
+                    cid = str(p.get("category_id") or "")
+                    if cid in excluded:
+                        skipped += 1
+                        skipped_cats[paths.get(cid) or p.get("category_name", "")] = \
+                            skipped_cats.get(paths.get(cid) or p.get("category_name", ""), 0) + 1
+                        continue
                     pid = str(p.get("product_id"))
                     seen.add(pid)
-                    desc = p.get("product_short_description") or p.get("product_description") or p.get("description") or ""
+                    v = product_row(p, paths.get(cid, ""), site)
+                    if site is not None and not v["visible"]:
+                        no_page.append(v["name"])
+                    cols = list(v)
                     c.execute(
-                        "INSERT INTO products(id,name,category,url,min_rate,max_rate,stock,status,description,updated_at,"
-                        "image_doc_id,image_name,unit) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
-                        "name=excluded.name, unit=excluded.unit, image_doc_id=excluded.image_doc_id, image_name=excluded.image_name, "
-                        "category=excluded.category, url=excluded.url, min_rate=excluded.min_rate, "
-                        "max_rate=excluded.max_rate, stock=excluded.stock, status=excluded.status, "
-                        "description=excluded.description, updated_at=excluded.updated_at",
-                        (pid, p.get("name", ""), p.get("category_name", ""), p.get("url", ""),
-                         _num(p.get("min_rate")), _num(p.get("max_rate")), _num(p.get("overall_stock")), p.get("status", ""),
-                         _strip_html(desc)[:800], db.iso(), *_image(p), (p.get("unit") or "").lower()),
-                    )
+                        f"INSERT INTO products({','.join(cols)}) VALUES({','.join('?' * len(cols))}) "
+                        f"ON CONFLICT(id) DO UPDATE SET " + ", ".join(f"{k}=excluded.{k}" for k in cols if k != "id"),
+                        tuple(v.values()))
             total += len(rows)
             if not data.get("page_context", {}).get("has_more_page"):
                 break
             page += 1
-    if seen:
+    if total:
+        # Removes products deleted in Zoho and products in excluded categories (cells, BMS).
         with db.connect() as c:
-            marks = ",".join("?" * len(seen))
-            c.execute(f"DELETE FROM products WHERE id NOT IN ({marks})", tuple(seen))
-    db.log("products", f"Synced {total} products from Zoho Commerce")
-    return total
+            marks = ",".join("?" * len(seen)) or "''"
+            gone = c.execute(f"DELETE FROM products WHERE id NOT IN ({marks})", tuple(seen)).rowcount
+    else:
+        gone = 0
+    db.set_setting("kb_no_site_page", ", ".join(sorted(no_page))[:3000] if site is not None else "")
+    db.set_setting("kb_excluded_last", ", ".join(f"{k} ({n})" for k, n in sorted(skipped_cats.items())))
+    db.log("products", f"Synced {len(seen)} products from Zoho Commerce; left out {skipped} in "
+                       f"{', '.join(sorted(skipped_cats)) or 'no'} categories; removed {gone} old rows; "
+                       + (f"{len(no_page)} have no page on arambhika.com" if site is not None else
+                          "arambhika.com product list not reachable, links built from names"))
+    return len(seen)
+
+
+def product_row(p: dict, category_path: str = "", site: dict[str, list[str]] | None = None) -> dict:
+    """Everything the agent may need about one Zoho Commerce product, as a products-table row."""
+    variants = p.get("variants") or []
+    v0 = variants[0] if variants else {}
+    short = _strip_html(p.get("product_short_description") or "")
+    long = _strip_html(p.get("product_description") or "")
+    extra = _strip_html(p.get("description") or "")
+    parts = [x for x in (short, long, extra) if x]
+    desc = "\n".join(_dedupe([short, long, extra]))
+    images = image_list(p)
+    zoho_urls = [f"{SITE}/zimg/{d}/{quote(n)}" for d, n in images]
+    slug = site_slug(p.get("name", ""))
+    if site is None:          # site not reachable: trust the name rule, keep Zoho pictures
+        on_site, urls = bool(slug) and p.get("show_in_storefront", True), zoho_urls
+    else:
+        if slug not in site and p.get("url") in site:
+            slug = p["url"]
+        on_site = slug in site
+        # Same pictures the customer sees on the product page; Zoho's own if the page has none.
+        urls = [u for u in site.get(slug, []) if "/assets/logo" not in u] or zoho_urls
+    moq = v0.get("minimum_order_quantity")
+    lines = []
+    for v in variants if len(variants) > 1 else []:
+        bits = [v.get("name") or ""]
+        if v.get("sku"):
+            bits.append(f"SKU {v['sku']}")
+        if _num(v.get("rate")):
+            bits.append(f"Rs {_num(v.get('rate')):g}")
+        lines.append(" | ".join(b for b in bits if b))
+    brackets = []
+    for b in v0.get("price_brackets") or []:
+        lo, rate = b.get("start_quantity") or b.get("min_quantity"), b.get("pricebook_rate") or b.get("rate")
+        if lo and rate:
+            brackets.append(f"from {lo}: Rs {rate}")
+    return {
+        "id": str(p.get("product_id")), "name": p.get("name", ""), "category": p.get("category_name", ""),
+        "category_path": category_path, "url": slug if on_site else "",
+        "min_rate": _num(p.get("min_rate")), "max_rate": _num(p.get("max_rate")),
+        "stock": _num(p.get("overall_stock")), "status": p.get("status", ""),
+        "description": desc[:4000], "updated_at": db.iso(),
+        "image_doc_id": images[0][0] if images else "", "image_name": images[0][1] if images else "",
+        "images": json.dumps(urls),
+        "unit": (p.get("unit") or "").lower(), "brand": p.get("brand") or "",
+        "sku": v0.get("sku") or "", "hsn": v0.get("hsn_or_sac") or "",
+        "moq": _num(moq), "visible": 1 if on_site else 0,
+        "variants": "\n".join(lines)[:2000], "price_brackets": "; ".join(brackets)[:500],
+        "zoho_modified": str(p.get("last_modified_time") or ""),
+    }
+
+
+def image_list(p: dict) -> list[tuple[str, str]]:
+    """All pictures of a product, the store's main one first: [(document id, file name)]."""
+    out: list[tuple[str, str]] = []
+    main = str(p.get("document_id") or "")
+    docs = sorted(p.get("documents") or [], key=lambda d: d.get("attachment_order") or 99)
+    if main:
+        name = p.get("document_name") or next((d.get("file_name") for d in docs if str(d.get("document_id")) == main), "")
+        if name:
+            out.append((main, name))
+    # Some products keep their pictures only on the variant (e.g. Kapton Tape - 25mmX30mtr).
+    for v in p.get("variants") or []:
+        docs += sorted(v.get("documents") or [], key=lambda d: d.get("attachment_order") or 99)
+    for d in docs:
+        doc = str(d.get("document_id") or "")
+        if doc and d.get("file_name") and doc not in {x[0] for x in out}:
+            out.append((doc, d["file_name"]))
+    return out
 
 
 def _image(p: dict) -> tuple[str, str]:
-    """Main picture of a product: (document id, file name) as Zoho Commerce stores it."""
-    doc, name = str(p.get("document_id") or ""), p.get("document_name") or ""
-    if not doc:
-        docs = sorted(p.get("documents") or [], key=lambda d: d.get("attachment_order") or 99)
-        if docs:
-            doc, name = str(docs[0].get("document_id") or ""), docs[0].get("file_name") or ""
-    return doc, name
+    imgs = image_list(p)
+    return imgs[0] if imgs else ("", "")
+
+
+def _dedupe(parts: list[str]) -> list[str]:
+    """Drop empty texts and texts already contained in another one (Zoho often repeats the short text)."""
+    def norm(x: str) -> str:
+        return " ".join(x.lower().split())
+    clean = [x for x in parts if x]
+    out: list[str] = []
+    for x in clean:
+        n = norm(x)
+        if any(n in norm(y) and len(norm(y)) > len(n) for y in clean) or n in {norm(y) for y in out}:
+            continue
+        out.append(x)
+    return out
 
 
 def _num(v):
@@ -107,5 +264,4 @@ def _num(v):
 
 
 def _strip_html(s: str) -> str:
-    import re
-    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", s or "")).strip()
+    return html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", s or ""))).strip()

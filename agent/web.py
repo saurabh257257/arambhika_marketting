@@ -80,7 +80,7 @@ async def _product_loop() -> None:
                 await zoho.sync_products()
             except Exception as e:
                 db.log("error", f"Product sync failed: {e}")
-        await asyncio.sleep(6 * 3600)
+        await asyncio.sleep(2 * 3600)  # pictures and prices changed in Zoho show up within 2 hours
 
 
 def _domain_webhook_url() -> str:
@@ -720,7 +720,8 @@ async def products(request: Request, q: str = "", cat: str = ""):
         x = extra.get(r["id"], {"notes": "", "files": []})
         r["picture"] = library.thumb_url(r["id"], library.picture_url(r, x["files"]))
         r["n_files"], r["has_notes"] = len(x["files"]), bool(x["notes"])
-    return render(request, "products.html", rows=rows, q=q, cat=cat, cats=cats, total=total)
+    return render(request, "products.html", rows=rows, q=q, cat=cat, cats=cats, total=total,
+                  left_out=db.get_setting("kb_excluded_last") or "", no_page=db.get_setting("kb_no_site_page") or "")
 
 
 @app.get("/kb/products/{pid}", response_class=HTMLResponse)
@@ -731,7 +732,8 @@ async def product_page(request: Request, pid: str):
         return back("/kb/products", "Product not found. It may have been removed in Zoho.")
     files = library.list_files(pid)
     return render(request, "product.html", p=p, files=files, notes=library.get_notes(pid),
-                  picture=library.picture_url(p, files), kind_of=library.kind_of)
+                  picture=library.picture_url(p, files), kind_of=library.kind_of,
+                  pictures=library.zoho_image_urls(p), link=library.product_link(p))
 
 
 @app.post("/kb/products/{pid}/notes")

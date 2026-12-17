@@ -81,12 +81,28 @@ def product_view(p: dict[str, Any], full: bool = False) -> dict[str, Any]:
         out["price"] = f"Rs {lo:g}" + (f"-{hi:g}" if hi and hi != lo else "") + " list price, GST extra as applicable"
     if st is not None:
         out["stock"] = st
-    if p.get("url"):
-        out["link"] = library.product_link(p)
-    if library.zoho_image_url(p):
+    if p.get("unit"):
+        out["unit"] = p["unit"]
+    link = library.product_link(p)
+    if link:
+        out["link"] = link
+    pics = library.zoho_image_urls(p)
+    if pics:
         out["has_store_picture"] = True
+        if full and len(pics) > 1:
+            out["store_pictures"] = len(pics)
     desc = p.get("description") or ""
-    out["details"] = desc if full else desc[:200]
+    out["details"] = desc if full else desc[:300]
+    for key, label in (("sku", "sku"), ("moq", "minimum_order"), ("brand", "brand"), ("hsn", "hsn"),
+                       ("category_path", "category_path"), ("price_brackets", "quantity_prices"),
+                       ("variants", "variants")):
+        val = p.get(key)
+        if val in (None, ""):
+            continue
+        if key == "moq":
+            val = f"{float(val):g} {p.get('unit') or ''}".strip()
+        if full or key in ("sku", "moq"):
+            out[label] = val
     return out
 
 
@@ -210,15 +226,23 @@ async def send_file(inp: dict[str, Any], ctx: Context) -> Any:
 async def send_product_picture(inp: dict[str, Any], ctx: Context) -> Any:
     with db.connect() as c:
         row = c.execute("SELECT * FROM products WHERE id=?", (inp["product_id"],)).fetchone()
-    url = library.zoho_image_url(row) if row else ""
-    if not url:
+    if not row:
+        return "No product with that id. Use search_products first."
+    pics = library.zoho_image_urls(row)
+    if not pics:
         return "This product has no store picture. Check its files with get_product."
+    n = max(1, min(int(inp.get("picture") or 1), len(pics)))
+    url = pics[n - 1]
     if len(ctx.attachments) >= 3:
-        return "Already sending 3 files; that is enough for one reply."
+        return "Already sending 3 attachments; that is enough."
     if any(a.get("link") == url for a in ctx.attachments):
-        return "Already added."
-    ctx.attachments.append({"link": url, "caption": (inp.get("caption") or row["name"])[:900]})
-    return f"Will send the picture of {row['name']} after your reply."
+        return "Already sending this picture."
+    page = library.product_link(row)
+    # The caption always names the product and its own page, so the picture and the link can never disagree.
+    caption = f"*{row['name']}*" + (f"\n{page}" if page else "")
+    ctx.attachments.append({"link": url, "caption": caption[:900], "product_id": row["id"], "page": page})
+    return {"ok": True, "sending": row["name"], "picture": n, "of": len(pics), "link": page,
+            "note": "Put this same link in your reply if you mention a link."}
 
 
 async def recent_videos(inp: dict[str, Any], ctx: Context) -> Any:
@@ -358,8 +382,11 @@ T_ASK = Tool("ask_saurabh",
              ask_saurabh)
 T_FILE = Tool("send_file", "Send a product photo or document (from the files listed on a product) after your reply.",
               _obj({"file_id": {"type": "integer"}, "caption": {"type": "string"}}, ["file_id"]), send_file)
-T_PIC = Tool("send_product_picture", "Send the product's main store picture (when has_store_picture is true) after your reply.",
-             _obj({"product_id": {"type": "string"}, "caption": {"type": "string"}}, ["product_id"]), send_product_picture)
+T_PIC = Tool("send_product_picture", "Send the product's store picture (when has_store_picture is true) after your "
+             "reply. The picture goes with the product name and its own page link as caption. picture: 1 = main "
+             "picture (default), 2.. = other store pictures (get_product shows how many).",
+             _obj({"product_id": {"type": "string"}, "picture": {"type": "integer"}}, ["product_id"]),
+             send_product_picture)
 T_VIDEOS = Tool("recent_videos", "Our recent YouTube Shorts with views and likes, newest first. Avoid repeating topics.",
                 _obj({"limit": {"type": "integer"}}, []), recent_videos)
 T_QUESTIONS = Tool("common_questions", "Recent customer WhatsApp messages: what people ask about.", _obj({}), common_questions)

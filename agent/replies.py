@@ -110,6 +110,45 @@ def whatsapp_format(text: str) -> str:
     return t.strip()
 
 
+_SITE_LINK = _re.compile(r"https?://(?:www\.)?arambhika\.com(/[^\s)\]>*,]*)?", _re.I)
+
+
+def fix_links(text: str, attachments: list[dict] | None = None) -> tuple[str, list[str]]:
+    """Make every arambhika.com product link in a reply a real one from Zoho.
+
+    A /product/ link that is not a real product page is swapped for the page of the product whose picture is
+    being sent, or the closest real product page by name; if none fits, for the home page (the picture's own
+    caption always carries its page link). Returns (text, what was changed).
+    """
+    import difflib
+    from . import library
+    with db.connect() as c:
+        rows = c.execute("SELECT url, visible FROM products WHERE url!=''").fetchall()
+    real = {library.product_link(r).rstrip("/").lower(): library.product_link(r) for r in rows if library.product_link(r)}
+    slugs = {u.rsplit("/", 1)[-1]: u for u in real.values()}
+    pages = [a.get("page") for a in attachments or [] if a.get("page")]
+    changes: list[str] = []
+
+    def swap(m: _re.Match) -> str:
+        url = m.group(0).rstrip(".")
+        tail = m.group(0)[len(url):]
+        path = (m.group(1) or "").rstrip(".")
+        if not path.lower().startswith("/product/"):
+            return m.group(0)
+        if url.rstrip("/").lower() in real:
+            return real[url.rstrip("/").lower()] + tail
+        slug = path.split("/")[2] if len(path.split("/")) > 2 else ""
+        if len(pages) == 1:
+            new = pages[0]
+        else:
+            close = difflib.get_close_matches(slug.lower(), list(slugs), n=1, cutoff=0.85)
+            new = slugs[close[0]] if close else "https://www.arambhika.com"
+        changes.append(f"{url} -> {new}")
+        return new + tail
+
+    return _SITE_LINK.sub(swap, text or ""), changes
+
+
 FILE_WORDS = ("photo", "pic", "image", "tasveer", "foto", "datasheet", "data sheet", "pdf", "file", "catalog",
               "catalogue", "brochure", "spec sheet", "video", "फोटो", "तस्वीर")
 
@@ -192,12 +231,18 @@ async def respond(phone: str) -> None:
     if len(bubbles) > 1:
         bubbles = ["\n\n".join(bubbles)]
     bubbles = [whatsapp_format(b) for b in bubbles]
-    allowed, reason = guard.can_send(phone)
-    ids = [db.add_message(phone, "out", b, "pending", "agent", meta={**meta, "hold_reason": reason, "part": n})
-           for n, b in enumerate(bubbles)]
     files = (result.get("attachments") or [])[:1]  # at most one photo or file, only when asked for
     if files and not asked_for_file(db.latest_inbound_text(phone)):
         files = []
+    fixed = []
+    for n, b in enumerate(bubbles):
+        bubbles[n], ch = fix_links(b, files if n == len(bubbles) - 1 else [])
+        fixed += ch
+    if fixed:
+        db.log("agent", f"Fixed links in reply to {phone}: {'; '.join(fixed)[:400]}")
+    allowed, reason = guard.can_send(phone)
+    ids = [db.add_message(phone, "out", b, "pending", "agent", meta={**meta, "hold_reason": reason, "part": n})
+           for n, b in enumerate(bubbles)]
     if not allowed:
         db.log("guard", f"Reply to {phone} not sent: {reason}")
         db.notify("approval", f"Reply to {who} not sent ({reason}). Send it by hand if you want.", f"/chats/{phone}#m{ids[0]}")

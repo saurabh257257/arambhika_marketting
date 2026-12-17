@@ -7,8 +7,14 @@
     <p>{% if p.category %}<span class="tag">{{ p.category }}</span>{% endif %}
       {% if p.min_rate %} <b class="price">₹{{ '%g' % p.min_rate }}{% if p.max_rate and p.max_rate != p.min_rate %}-{{ '%g' % p.max_rate }}{% endif %}</b>{% endif %}
       {% if p.stock is not none %} · stock {{ '%g' % p.stock }}{% endif %}</p>
-    {% if p.description %}<p class="muted">{{ p.description }}</p>{% endif %}
-    {% if p.url %}<p><a href="{{ settings.store_product_url.rstrip('/') }}/{{ p.url }}" target="_blank" rel="noopener">Open on arambhika.com</a></p>{% endif %}
+    {% if p.category_path %}<p class="muted small">{{ p.category_path }}</p>{% endif %}
+    <p class="small">{% if p.sku %}SKU <b>{{ p.sku }}</b>{% endif %}{% if p.moq %} · Minimum order <b>{{ '%g' % p.moq }} {{ p.unit }}</b>{% endif %}{% if p.hsn %} · HSN {{ p.hsn }}{% endif %}{% if p.brand %} · {{ p.brand }}{% endif %}</p>
+    {% if p.description %}<p class="muted" style="white-space:pre-line">{{ p.description }}</p>{% endif %}
+    {% if p.variants %}<p class="small" style="white-space:pre-line">{{ p.variants }}</p>{% endif %}
+    {% if p.price_brackets %}<p class="small">Quantity prices: {{ p.price_brackets }}</p>{% endif %}
+    {% if link %}<p><a href="{{ link }}" target="_blank" rel="noopener">Open on arambhika.com</a> <span class="muted small">(the agent sends this link)</span></p>
+    {% elif p.url %}<p class="muted small">Hidden from the online store, so the agent sends no link for it.</p>{% endif %}
+    {% if pictures|length > 1 %}<p class="small">Store pictures: {% for u in pictures %}<a href="{{ u }}" target="_blank" rel="noopener">{{ loop.index }}</a>{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}
     <p class="muted small">Name, price, stock and picture come from Zoho and update by themselves.</p>
   </div>
 </section>
