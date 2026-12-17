@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import (auth, brain, config, core, db, faces, guard, jobs, tools, library, media, replies, studio, thumbs, video, whatsapp,
+from . import (auth, brain, config, core, costs, db, faces, guard, jobs, tools, library, media, replies, studio, thumbs, video, whatsapp,
                youtube, zoho)
 
 log = logging.getLogger("agent")
@@ -172,6 +172,7 @@ async def lifespan(app: FastAPI):
     video.init()
     video.load_saved_choices()   # presenter lists from the last run, so pages show them at once
     studio.init()
+    costs.init()
     studio.restart_cleanup()
     core.init()
     tools.init()
@@ -1303,6 +1304,27 @@ async def activity(request: Request, kind: str = ""):
             "hook": db.get_setting("last_webhook") or {},
         }
     return render(request, "activity.html", rows=rows, kind=kind, health=health)
+
+
+# ----- costs -----
+
+@app.get("/costs", response_class=HTMLResponse)
+async def costs_page(request: Request):
+    """Only local numbers, so it opens at once. The HeyGen balance is the last saved copy (refreshed in the background)."""
+    hg = None
+    if config.is_set("HEYGEN_API_KEY"):
+        hg, _ = await _fast("heygen_quota", video.quota, 600, {}, wait=0.5)
+    return render(request, "costs.html", s=costs.summary(), days=costs.daily(), videos=costs.recent_videos(),
+                  heygen=hg or {}, budget=float(db.get_setting("claude_monthly_budget_usd") or 0),
+                  droplet_monthly=costs.setting("droplet_monthly_usd"), inr=costs.setting("usd_to_inr"),
+                  wa_free=costs.WA_FREE_PER_MONTH, wa_inr=costs.WA_INR_PER_MESSAGE)
+
+
+@app.post("/costs")
+async def costs_save(droplet_monthly_usd: float = Form(12), usd_to_inr: float = Form(90)):
+    db.set_setting("droplet_monthly_usd", max(0.0, droplet_monthly_usd))
+    db.set_setting("usd_to_inr", usd_to_inr if usd_to_inr > 0 else 90.0)
+    return back("/costs", "Saved")
 
 
 # ----- settings -----
