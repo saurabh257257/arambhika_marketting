@@ -47,6 +47,9 @@ def _wa_html(text: str):
     """Show a WhatsApp message the way the customer sees it: *bold*, _italic_, clickable links."""
     import re
     from markupsafe import Markup, escape
+    if (text or "").strip() == "[unsupported]":  # older rows, saved before we kept WhatsApp's reason
+        text = ("[message WhatsApp did not pass on: usually a view-once photo, a poll, an event or a new kind of "
+                "message. Only visible on the phone.]")
     t = str(escape(text or ""))
     t = re.sub(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])", r"<b>\1</b>", t)
     t = re.sub(r"(?<![\w_])_([^_\n]+)_(?![\w_])", r"<i>\1</i>", t)

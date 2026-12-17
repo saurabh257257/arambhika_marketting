@@ -53,7 +53,21 @@ async def handle_inbound(msg: whatsapp.Inbound) -> None:
     await asyncio.sleep(DEBOUNCE_SECONDS)
     if db.latest_inbound_id(phone) != mid:
         return  # a newer message arrived; that one will answer everything
+    if msg.kind == "unsupported" and already_asked_to_resend(phone):
+        db.log("agent", f"{phone} sent another message WhatsApp does not pass on; already asked them once, staying quiet")
+        return
     await respond(phone)
+
+
+def already_asked_to_resend(phone: str) -> bool:
+    """The customer keeps sending messages WhatsApp won't hand over (view-once, polls...). We asked them once to
+    resend or type it; asking again after every one just spams them, so stay quiet until they write something."""
+    rows = db.history(phone, 40)
+    burst_start = max((i for i, m in enumerate(rows) if m["direction"] == "out" and m["status"] == "sent"), default=-1)
+    if burst_start < 0 or any(m["kind"] != "unsupported" for m in rows[burst_start + 1:] if m["direction"] == "in"):
+        return False
+    before = [m for m in rows[:burst_start] if m["direction"] == "in"]
+    return bool(before) and before[-1]["kind"] == "unsupported"
 
 
 async def send_reset_code(phone: str) -> None:

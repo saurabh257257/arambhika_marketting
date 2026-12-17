@@ -167,3 +167,15 @@ def test_dashboard_shows_media_and_keeps_it_private(monkeypatch, claude):
         page = client.get(f"/chats/{PHONE}").text
         assert f'src="/media/{rows[0]["id"]}"' in page and "Agent saw: a small orange square" in page
         assert "Open a.html" in page
+
+
+def test_repeated_unsupported_messages_get_one_reply_only(monkeypatch, claude):
+    sent = setup_send(monkeypatch)
+    claude(reply("Ji, yeh message yahan nahi khul raha. Normal photo ya text mein bhejiye."))
+    bad = {"type": "unsupported", "errors": [{"code": 131051, "title": "Message type unknown"}]}
+    run(replies.handle_inbound(whatsapp.parse(wa(bad, "u1"))[0]))
+    run(replies.handle_inbound(whatsapp.parse(wa(bad, "u2"))[0]))
+    run(replies.handle_inbound(whatsapp.parse(wa(bad, "u3"))[0]))
+    assert len(sent) == 1  # asked once, then quiet
+    from agent.web import _wa_html
+    assert "did not pass on" in str(_wa_html("[unsupported]"))
