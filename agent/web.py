@@ -19,7 +19,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
 from . import (auth, brain, cardmaker, config, core, costs, db, faces, guard, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
-               youtube, ytmeta, zoho)
+               website, youtube, ytmeta, zoho)
 
 log = logging.getLogger("agent")
 HERE = Path(__file__).parent
@@ -75,12 +75,11 @@ VERSION = version()
 async def _product_loop() -> None:
     await asyncio.sleep(30)
     while True:
-        if config.is_set("ZOHO_REFRESH_TOKEN"):
-            try:
-                await zoho.sync_products()
-            except Exception as e:
-                db.log("error", f"Product sync failed: {e}")
-        await asyncio.sleep(6 * 3600)
+        try:
+            await website.sync_products()
+        except Exception as e:
+            db.log("error", f"Product refresh from arambhika.com failed: {e}")
+        await asyncio.sleep(24 * 3600)  # every day (and at every restart); the Refresh button does it now
 
 
 def _domain_webhook_url() -> str:
@@ -720,7 +719,8 @@ async def products(request: Request, q: str = "", cat: str = ""):
         x = extra.get(r["id"], {"notes": "", "files": []})
         r["picture"] = library.thumb_url(r["id"], library.picture_url(r, x["files"]))
         r["n_files"], r["has_notes"] = len(x["files"]), bool(x["notes"])
-    return render(request, "products.html", rows=rows, q=q, cat=cat, cats=cats, total=total)
+    return render(request, "products.html", rows=rows, q=q, cat=cat, cats=cats, total=total,
+                  left_out=db.get_setting("kb_excluded_last") or "", last_sync=(db.get_setting("kb_last_sync") or "")[:16])
 
 
 @app.get("/kb/products/{pid}", response_class=HTMLResponse)
@@ -731,7 +731,8 @@ async def product_page(request: Request, pid: str):
         return back("/kb/products", "Product not found. It may have been removed in Zoho.")
     files = library.list_files(pid)
     return render(request, "product.html", p=p, files=files, notes=library.get_notes(pid),
-                  picture=library.picture_url(p, files), kind_of=library.kind_of)
+                  picture=library.picture_url(p, files), kind_of=library.kind_of,
+                  pictures=library.zoho_image_urls(p), link=library.product_link(p))
 
 
 @app.post("/kb/products/{pid}/notes")
@@ -804,10 +805,10 @@ async def customer_media(mid: int, poster: int = 0):
 @app.post("/products/sync")
 async def products_sync():
     try:
-        n = await zoho.sync_products()
-        return back("/kb/products", f"Synced {n} products from Zoho")
+        n = await website.sync_products()
+        return back("/kb/products", f"Refreshed {n} products from arambhika.com")
     except Exception as e:
-        return back("/kb/products", f"Sync failed: {e}")
+        return back("/kb/products", f"Refresh failed: {e}")
 
 
 # ----- videos (all shown on the YouTube page) -----

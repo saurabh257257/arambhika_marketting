@@ -7,10 +7,16 @@
     <p>{% if p.category %}<span class="tag">{{ p.category }}</span>{% endif %}
       {% if p.min_rate %} <b class="price">₹{{ '%g' % p.min_rate }}{% if p.max_rate and p.max_rate != p.min_rate %}-{{ '%g' % p.max_rate }}{% endif %}</b>{% endif %}
       {% if p.stock is not none %} · stock {{ '%g' % p.stock }}{% endif %}</p>
-    {% if p.description %}<p class="muted">{{ p.description }}</p>{% endif %}
-    {% if p.url %}<p><a href="{{ settings.store_product_url.rstrip('/') }}/{{ p.url }}" target="_blank" rel="noopener">Open on arambhika.com</a></p>{% endif %}
+    {% if p.category_path %}<p class="muted small">{{ p.category_path }}</p>{% endif %}
+    <p class="small">{% if p.sku %}SKU <b>{{ p.sku }}</b>{% endif %}{% if p.moq %} · Minimum order <b>{{ '%g' % p.moq }} {{ p.unit }}</b>{% endif %}{% if p.hsn %} · HSN {{ p.hsn }}{% endif %}{% if p.brand %} · {{ p.brand }}{% endif %}</p>
+    {% if p.description %}<p class="muted" style="white-space:pre-line">{{ p.description }}</p>{% endif %}
+    {% if p.variants %}<p class="small" style="white-space:pre-line">{{ p.variants }}</p>{% endif %}
+    {% if p.price_brackets %}<p class="small">Quantity prices: {{ p.price_brackets }}</p>{% endif %}
+    {% if link %}<p><a href="{{ link }}" target="_blank" rel="noopener">Open on arambhika.com</a> <span class="muted small">(the agent sends this link)</span></p>
+    {% endif %}
+    {% if pictures|length > 1 %}<p class="small">Store pictures: {% for u in pictures %}<a href="{{ u }}" target="_blank" rel="noopener">{{ loop.index }}</a>{{ ' · ' if not loop.last }}{% endfor %}</p>{% endif %}
     <p><a class="button small" href="/images/card?pid={{ p.id|urlencode }}">Make product image</a></p>
-    <p class="muted small">Name, price, stock and picture come from Zoho and update by themselves.</p>
+    <p class="muted small">Name, details, price, link and photos come from arambhika.com and refresh every day.</p>
   </div>
 </section>
 
@@ -22,19 +28,19 @@
 </form>
 
 <section class="card" id="files">
-  <h2>Pictures and files</h2>
-  <p class="muted small">Add pictures, datasheets or videos. Give each a short name so the agent can pick the right one, e.g. "Datasheet" or "Size chart".</p>
+  <h2>Documents and pictures for WhatsApp</h2>
+  <p class="muted small">Add a document (PDF, datasheet, price list), picture or video with a title. When a customer asks for it, the WhatsApp agent finds it by its title and sends it.</p>
   <ul class="files">
   {% for f in files %}<li>
     <a class="thumb" href="/kb/files/{{ f.id }}" target="_blank">{% if f.mime.startswith('image/') %}<img src="/kb/files/{{ f.id }}" alt="" loading="lazy">{% else %}{{ kind_of(f.mime) }}{% endif %}</a>
-    <form method="post" action="/kb/files/{{ f.id }}/label" class="row"><input name="label" value="{{ f.label }}" aria-label="File name"><button class="small">Save</button>
+    <form method="post" action="/kb/files/{{ f.id }}/label" class="row"><input name="label" value="{{ f.label }}" aria-label="Title"><button class="small">Save</button>
       <button formaction="/kb/files/{{ f.id }}/delete" class="small" onclick="return confirm('Delete this file?')">Delete</button></form>
-  </li>{% else %}<li class="muted">No files yet.</li>{% endfor %}
+  </li>{% else %}<li class="muted">No documents yet.</li>{% endfor %}
   </ul>
   <form method="post" action="/kb/products/{{ p.id }}/files" enctype="multipart/form-data" style="margin-top:12px">
-    <label>Choose a file <input type="file" name="file" accept="image/*,.pdf,.mp4,.mov,.doc,.docx,.xls,.xlsx" required></label>
-    <label>Short name <input name="label" placeholder="e.g. Datasheet, Photo with size, Packing"></label>
-    <button class="primary">+ Add file</button>
+    <label>Title <input name="label" required placeholder="e.g. Datasheet, Test report, Size chart, Packing photo"></label>
+    <label>Document <input type="file" name="file" accept="image/*,.pdf,.mp4,.mov,.doc,.docx,.xls,.xlsx" required></label>
+    <button class="primary">+ Add document</button>
   </form>
 </section>
 {% endblock %}

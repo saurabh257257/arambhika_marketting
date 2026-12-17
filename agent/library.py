@@ -46,9 +46,14 @@ def init() -> None:
     with db.connect() as c:
         c.executescript(SCHEMA)
         cols = {r["name"] for r in c.execute("PRAGMA table_info(products)")}
-        for col in ("image_doc_id", "image_name"):
+        for col in ("image_doc_id", "image_name", "unit", "category_path", "images", "brand", "sku", "hsn", "variants",
+                    "price_brackets", "zoho_modified"):
             if col not in cols:
                 c.execute(f"ALTER TABLE products ADD COLUMN {col} TEXT DEFAULT ''")
+        if "moq" not in cols:
+            c.execute("ALTER TABLE products ADD COLUMN moq REAL")
+        if "visible" not in cols:
+            c.execute("ALTER TABLE products ADD COLUMN visible INTEGER DEFAULT 1")
 
 
 def files_dir() -> Path:
@@ -58,13 +63,30 @@ def files_dir() -> Path:
 
 
 def zoho_image_url(p: Any) -> str:
-    """Picture of a product on the Zoho Commerce store (same pattern the store pages use)."""
-    doc, name = _get(p, "image_doc_id"), _get(p, "image_name")
-    if not doc or not name:
-        return ""
+    """Main picture of a product: the one its arambhika.com page shows (else Zoho's own, same /zimg/ pattern)."""
+    urls = zoho_image_urls(p)
+    return urls[0] if urls else ""
+
+
+def zoho_image_urls(p: Any) -> list[str]:
+    """Every picture of a product, main one first (filled by website.sync_products)."""
+    import json
+    try:
+        imgs = json.loads(_get(p, "images") or "[]")
+    except ValueError:
+        imgs = []
     parts = urlsplit(db.get_setting("store_product_url") or "https://www.arambhika.com/product/")
-    # arambhika.com serves Zoho pictures at /zimg/<document id>/<file name> (checked on the live site).
-    return f"{parts.scheme}://{parts.netloc}/zimg/{doc}/{quote(name)}"
+    site = f"{parts.scheme}://{parts.netloc}"
+    if not imgs and _get(p, "image_doc_id") and _get(p, "image_name"):
+        imgs = [{"doc": _get(p, "image_doc_id"), "name": _get(p, "image_name")}]
+    out = []
+    for i in imgs:
+        if isinstance(i, str):
+            out.append(i)
+        elif isinstance(i, dict) and i.get("doc") and i.get("name"):
+            # arambhika.com serves Zoho pictures at /zimg/<document id>/<file name> (checked on the live site).
+            out.append(f"{site}/zimg/{i['doc']}/{quote(i['name'])}")
+    return out
 
 
 def product_link(p: Any) -> str:
@@ -72,6 +94,11 @@ def product_link(p: Any) -> str:
     slug = _get(p, "url")
     if not slug:
         return ""
+    try:
+        if p["visible"] in (0, "0"):
+            return ""  # hidden from the online store: its page does not open
+    except (KeyError, IndexError, TypeError):
+        pass
     if slug.startswith("http"):
         return slug
     base = db.get_setting("store_product_url") or "https://www.arambhika.com/product/"
