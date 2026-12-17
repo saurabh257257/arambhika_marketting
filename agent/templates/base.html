@@ -13,11 +13,13 @@
 {% set section = 'chats' if path.startswith(('/chats','/approvals','/leads','/questions'))
    else 'youtube' if path.startswith(('/youtube','/videos'))
    else 'kb' if path.startswith(('/kb','/products'))
+   else 'costs' if path.startswith('/costs')
    else 'more' %}
 {% set subnav = {
   'chats': [('/chats','All chats'), ('/questions','Questions'), ('/approvals','Waiting for you'), ('/leads','Leads')],
   'youtube': [('/videos/create','Create'), ('/videos/library','Library'), ('/videos/schedule','Schedule'), ('/youtube/comments','Comments'), ('/videos/setup','Presenter')],
   'kb': [('/kb','Details'), ('/kb/products','Products')],
+  'costs': [],
   'more': [('/alerts','Alerts'), ('/settings','Settings'), ('/keys','Keys'), ('/activity','Activity log')],
 }[section] %}
 <header class="top">
@@ -26,13 +28,14 @@
     <a href="/chats" class="{{ 'on' if section == 'chats' }}">Chats{% if pending %} <b class="pill" id="pending-pill">{{ pending }}</b>{% endif %}</a>
     <a href="/videos/create" class="{{ 'on' if section == 'youtube' }}">Videos</a>
     <a href="/kb" class="{{ 'on' if section == 'kb' }}">Knowledge<span class="wide"> base</span></a>
+    <a href="/costs" class="{{ 'on' if section == 'costs' }}">Costs</a>
   </nav>
   <a class="icon {{ 'on' if path == '/alerts' }}" href="/alerts" title="Alerts">🔔<b class="pill" id="bell-count" {% if not unseen %}hidden{% endif %}>{{ unseen }}</b></a>
   <a class="icon {{ 'on' if section == 'more' and path != '/alerts' }}" href="/settings" title="Settings and keys">⚙️</a>
 </header>
-<nav class="sub-nav">
+{% if subnav %}<nav class="sub-nav">
   {% for href, label in subnav %}<a href="{{ href }}" class="{{ 'minor' if href in ('/youtube/comments','/videos/setup') }} {{ 'push' if href == '/youtube/comments' }} {{ 'on' if path == href or (href == '/kb/products' and path.startswith('/kb/products')) or (href == '/chats' and path.startswith('/chats')) }}">{{ label }}{% if href == '/approvals' and pending %} <b class="pill">{{ pending }}</b>{% endif %}{% if href == '/questions' and open_questions %} <b class="pill">{{ open_questions }}</b>{% endif %}</a>{% endfor %}
-</nav>
+</nav>{% endif %}
 {% if settings.kill_switch %}<div class="banner danger">Kill switch is ON. The agent sends nothing automatically. <form method="post" action="/kill" class="inline"><input type="hidden" name="on" value="0"><button>Turn off</button></form></div>{% endif %}
 {% if flash %}<div class="banner">{{ flash }}</div>{% endif %}
 <main>{% block body %}{% endblock %}</main>

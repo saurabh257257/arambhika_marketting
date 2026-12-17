@@ -25,7 +25,9 @@ def isolated(tmp_path, monkeypatch):
     library.init()
     core.init()
     tools.init()
-    from agent import video, web
+    from agent import costs, video, web
+    video.init()
+    costs.init()
     video._choices_cache.clear()
     web._fast_cache.clear()
     web._running.clear()
