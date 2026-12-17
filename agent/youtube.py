@@ -37,7 +37,7 @@ async def _headers() -> dict[str, str]:
 async def upload(path: Path, title: str, description: str, tags: list[str], privacy: str = "public") -> str:
     """Resumable upload. Returns the YouTube video ID."""
     meta = {
-        "snippet": {"title": title[:100], "description": description[:4900], "tags": tags[:30], "categoryId": "28"},
+        "snippet": {"title": title[:100], "description": description[:4900], "tags": tags[:40], "categoryId": "28"},
         "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False},
     }
     size = path.stat().st_size

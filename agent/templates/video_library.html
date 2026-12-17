@@ -26,11 +26,11 @@
       {% endif %}
       <form method="post" action="/videos/{{ v.id }}/remove" onsubmit="return confirm('Remove this video from the Library?')"><button class="small">Remove</button></form>
     </div>
-    {% if v.status == 'ready' %}<details><summary class="small">YouTube title and description</summary>
+    {% if v.status == 'ready' %}<details><summary class="small">YouTube title, description and hashtags</summary>
       <form method="post" action="/videos/{{ v.id }}/details" class="stack">
         <input name="title" value="{{ v.title }}" maxlength="100">
         <textarea name="description" rows="4">{{ v.description }}</textarea>
-        <input name="tags" value="{{ (v.tags|fromjson)|join(', ') }}" placeholder="tags, comma separated">
+        <textarea name="tags" rows="2" placeholder="#Shorts #Arambhika …">{{ v.tags|hashtags }}</textarea>
         <button class="small">Save</button></form>
       <details><summary class="small">Script</summary><p class="small">{{ v.script }}</p></details></details>{% endif %}
   </div>
