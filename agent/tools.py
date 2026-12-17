@@ -379,6 +379,9 @@ REPLY_SCHEMA = _obj({
     "needs_human": {"type": "boolean", "description": "True if Saurabh should personally look at this chat"},
     "customer_name": {"type": "string", "description": "Name if the customer gave it, else empty"},
     "summary": {"type": "string", "description": "One line: who they are and what they want"},
+    "media_notes": {"type": "string", "description": "If the customer's latest messages had photos, files, "
+                    "voice notes or videos: one or two short lines on what they show or say (products, sizes, "
+                    "quantities, text you read), so you remember it later. Empty if there were none."},
 })
 T_REPLY = Tool("reply", "Finish: the WhatsApp reply to send and your notes on this lead. Call exactly once, last.",
                REPLY_SCHEMA, final=True)

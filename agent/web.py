@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import (auth, brain, config, core, db, faces, guard, jobs, tools, library, replies, studio, thumbs, video, whatsapp,
+from . import (auth, brain, config, core, db, faces, guard, jobs, tools, library, media, replies, studio, thumbs, video, whatsapp,
                youtube, zoho)
 
 log = logging.getLogger("agent")
@@ -771,6 +771,27 @@ async def product_file(fid: int):
         return PlainTextResponse("not found", status_code=404)
     return FileResponse(library.file_path(f), media_type=f["mime"], filename=f["original_name"],
                         content_disposition_type="inline")
+
+
+@app.get("/media/{mid}")
+async def customer_media(mid: int, poster: int = 0):
+    """A photo, file, voice note or video a customer sent on WhatsApp (dashboard only, never public)."""
+    m = db.get_message(mid)
+    if not m:
+        return PlainTextResponse("not found", status_code=404)
+    meta = json.loads(m["meta"] or "{}")
+    p = media.poster_of(meta) if poster else media.path_of(meta)
+    if not p:
+        return PlainTextResponse("not found", status_code=404)
+    rec = meta.get("media") or {}
+    mime = "image/jpeg" if poster else rec.get("mime") or "application/octet-stream"
+    # Only show pictures, sound and video inside the page; anything else downloads, so a file can't run as a page.
+    inline = poster or mime.split("/")[0] in ("image", "audio", "video") or mime == "application/pdf"
+    if mime in ("image/svg+xml", "text/html"):
+        inline = False
+    return FileResponse(p, media_type=mime, filename=rec.get("name") or p.name,
+                        content_disposition_type="inline" if inline else "attachment",
+                        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox"})
 
 
 @app.post("/products/sync")

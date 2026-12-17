@@ -106,3 +106,6 @@ label.row input[type=checkbox],label.check input{width:auto;min-width:0;flex:0 0
 .avatars .av img,.avatars .av .noimg{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:6px;background:#f3f4f6}
 .avatars .av small{display:block;color:var(--muted)}
 .avatars .av:has(input:checked){border-color:var(--brand);box-shadow:0 0 0 2px rgba(15,118,110,.25)}
+.msg .media img,.msg .media video{max-width:min(320px,100%);max-height:320px;border-radius:8px;display:block;margin-bottom:6px}
+.msg .media audio{max-width:100%;margin-bottom:6px}
+.msg .media .file{display:inline-block;margin-bottom:6px}

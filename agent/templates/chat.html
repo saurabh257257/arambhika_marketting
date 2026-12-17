@@ -32,7 +32,16 @@
       </form>
       <small>{{ m.status }}{% if m.error %}: {{ m.error }}{% elif meta.hold_reason and meta.hold_reason != 'ok' %} ({{ meta.hold_reason }}){% endif %}</small>
     {% else %}
+      {% set mm = (m.meta|fromjson).media if m.direction == 'in' else none %}
+      {% if mm and mm.file %}<div class="media">
+        {% set mt = mm.mime or '' %}
+        {% if mt.startswith('image/') %}<a href="/media/{{ m.id }}" target="_blank"><img src="/media/{{ m.id }}" alt="Photo from customer" loading="lazy"></a>
+        {% elif mt.startswith('audio/') %}<audio controls preload="none" src="/media/{{ m.id }}"></audio>
+        {% elif mt.startswith('video/') %}<video controls preload="none" src="/media/{{ m.id }}"{% if mm.poster %} poster="/media/{{ m.id }}?poster=1"{% endif %}></video>
+        {% else %}<a class="file" href="/media/{{ m.id }}" target="_blank">📄 Open {{ mm.name or 'file' }}</a> <span class="muted small">{{ (mm.size // 1024) }} KB</span>{% endif %}
+      </div>{% elif mm and mm.error %}<p class="muted small">Could not download this from WhatsApp: {{ mm.error }}</p>{% endif %}
       <div class="body">{{ m.body|wa }}</div>
+      {% if mm and (m.meta|fromjson).seen %}<p class="muted small">Agent saw: {{ (m.meta|fromjson).seen }}</p>{% endif %}
       <small>{{ m.author }} · {{ m.created_at|local }}{% if m.status not in ['received','sent'] %} · {{ m.status }}{% endif %}{% if m.error %}: {{ m.error }}{% endif %}</small>
       {% if m.direction == 'out' and m.author == 'agent' and m.kind != 'file' %}
       <details class="teach"><summary class="small">Teach</summary>

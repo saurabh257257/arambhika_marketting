@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from . import auth, brain, core, db, guard, tools, whatsapp
+from . import auth, brain, core, db, guard, media, tools, whatsapp
 
 log = logging.getLogger("agent.replies")
 DEBOUNCE_SECONDS = 6.0  # wait for a burst of messages, then answer them all in one reply
@@ -19,11 +19,21 @@ async def handle_inbound(msg: whatsapp.Inbound) -> None:
     mid = db.add_message(phone, "in", msg.text, "received", "customer", wa_id=msg.wa_id, kind=msg.kind)
     if mid is None:
         return  # duplicate delivery
+    if msg.kind == "reaction":
+        db.log("whatsapp", f"{phone} reacted {msg.text.removeprefix('[reaction]').strip()} to a message")
+        return  # a thumbs-up on our message needs no answer
     if auth.is_reset_request(msg.text) and phone == auth.owner_phone():
         await send_reset_code(phone)
         return
     db.log("whatsapp", f"From {phone}: {msg.text[:200]}")
     await whatsapp.mark_read(msg.wa_id)
+    if msg.media:
+        meta = await media.save_inbound(mid, msg.media)
+        rec = meta.get("media") or {}
+        if rec.get("error") or rec.get("transcript_error"):
+            what = "voice note" if rec.get("voice") else rec.get("kind", "file")
+            db.notify("info", f"{msg.name or phone} sent a {what} the agent could not fully read. Please check it.",
+                      f"/chats/{phone}#m{mid}")
 
     if guard.is_stop(msg.text):
         db.update_contact(phone, opted_out=1)
@@ -133,6 +143,7 @@ async def respond(phone: str) -> None:
                     f"{result.get('usage', {}).get('steps', '?')} step(s), ${result.get('usage', {}).get('usd', 0)}; "
                     f"looked up: {', '.join(t.split('(')[0] for t in result.get('trace') or []) or 'nothing'}; "
                     f"reply: {(result.get('reply') or '')[:160]}")
+    remember_media_notes(phone, result.get("media_notes") or "")
     fields = {"lead_score": result["lead_score"], "lead_reason": result["lead_reason"], "summary": result["summary"]}
     if result.get("customer_name") and not contact["name"]:
         fields["name"] = result["customer_name"]
@@ -189,6 +200,21 @@ async def respond(phone: str) -> None:
             await send_file(phone, f["file_id"], f.get("caption", ""))
         elif f.get("link"):
             await send_picture_link(phone, f["link"], f.get("caption", ""))
+
+
+def remember_media_notes(phone: str, notes: str) -> None:
+    """Keep what the agent saw in the customer's latest photos/files, so later replies need not see them again."""
+    notes = notes.strip()
+    if not notes:
+        return
+    import json
+    for m in reversed(db.history(phone, 30)):
+        if m["direction"] == "out" and m["status"] == "sent":
+            break
+        meta = json.loads(m["meta"] or "{}")
+        if m["direction"] == "in" and meta.get("media") and not meta.get("seen"):
+            meta["seen"] = notes[:600]
+            db.update_message(m["id"], meta=json.dumps(meta))
 
 
 async def send_file(phone: str, file_id: int, caption: str = "", *, manual: bool = False) -> tuple[bool, str]:
