@@ -16,6 +16,7 @@ import io
 import json
 import logging
 import shutil
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -76,28 +77,21 @@ def _as_jpeg(data: bytes, max_side: int = 1600) -> bytes:
     return buf.getvalue()
 
 
-def default_title(name: str) -> str:
-    return f"{name.strip()[:80]} | Arambhika #Shorts"
-
-
-def default_description(name: str, script: str) -> str:
-    s = db.all_settings()
-    phone = s.get("ad_phone") or "93155 45821"
-    site = s.get("ad_website") or "www.arambhika.com"
-    return f"{name}\n\n{script}\n\nWhatsApp / Call {phone}\n{site}"
-
-
 def create(name: str, price: str, script: str, product_ids: list[str], uploads: list[bytes], hold: bool,
-           avatar_id: str = "") -> int:
-    """Save the request and its uploaded pictures. The caller starts make(vid) in the background."""
+           avatar_id: str = "", title: str = "", description: str = "", hashtags: str = "") -> int:
+    """Save the request and its uploaded pictures. The caller starts make(vid) in the background.
+    Title, description or hashtags left empty are written by the agent in make()."""
+    from . import ytmeta
     name = " ".join(name.split())[:120]
+    title = " ".join(title.split())[:ytmeta.TITLE_MAX]
+    tags = ytmeta.clean_tags(hashtags) if hashtags.strip() else []
     first = product_ids[0] if product_ids else ""
     today = datetime.now(config.TZ).date().isoformat()
     with db.connect() as c:
         vid = c.execute(
             "INSERT INTO videos(day,product_id,product_name,title,script,description,tags,status,source,price,images,"
             "hold,product_ids,avatar_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (today, first, name, default_title(name), script.strip(), "", json.dumps(["arambhika", "lithium battery"]),
+            (today, first, name, title, script.strip(), description.strip()[:4500], json.dumps(tags),
              "making", "custom", " ".join(price.split())[:30], "[]", "yes" if hold else "",
              json.dumps(product_ids), avatar_id.strip(), db.iso(), db.iso())).lastrowid
     names = []
@@ -199,6 +193,19 @@ async def holding_look(vid: int, base_look: str, pictures: list[bytes], name: st
     return look
 
 
+async def fill_details(vid: int, script: str) -> None:
+    """YouTube title, description and hashtags he left empty on Create: the agent writes them now."""
+    from . import ytmeta
+    v = video.get(vid)
+    tags = json.loads(v["tags"] or "[]")
+    if (v["title"] or "").strip() and (v["description"] or "").strip() and tags:
+        return
+    meta = await ytmeta.write(v["product_name"], script, json.loads(v["product_ids"] or "[]"))
+    video.update(vid, title=(v["title"] or "").strip() or meta["title"],
+                 description=(v["description"] or "").strip() or meta["description"],
+                 tags=json.dumps(tags or meta["tags"]))
+
+
 async def make(vid: int) -> None:
     """Background: pictures -> script -> (holding look) -> HeyGen. poll_rendering and make_ad do the rest."""
     v = video.get(vid)
@@ -233,8 +240,8 @@ async def make(vid: int) -> None:
             note = f"Your script had {before} words, shortened to {video.word_count(script)} to stay under 30 seconds."
         if not script:
             raise RuntimeError("No script")
-        video.update(vid, script=script, error=note,
-                     description=(v["description"] or "").strip() or default_description(v["product_name"], script))
+        video.update(vid, script=script, error=note)
+        await fill_details(vid, script)
         await video.ensure_presenter()
         s = dict(db.all_settings())
         if v["avatar_id"]:   # presenter chosen on the Create page for this video
@@ -284,7 +291,14 @@ def remove(vid: int) -> None:
         c.execute("UPDATE video_posts SET status='cancelled' WHERE video_id=? AND status='scheduled'", (vid,))
 
 
+_picker_cache: dict[str, Any] = {}
+PICKER_TTL = 60   # seconds; the Create page opens at once on repeat visits
+
+
 def products_for_picker() -> list[dict]:
+    hit = _picker_cache.get("data")
+    if hit and time.monotonic() - _picker_cache["at"] < PICKER_TTL and _picker_cache.get("db") == str(config.DATA_DIR):
+        return hit
     with db.connect() as c:
         rows = [dict(r) for r in c.execute(
             "SELECT * FROM products WHERE (status='active' OR status='') AND name!='' ORDER BY category, name")]
@@ -294,6 +308,7 @@ def products_for_picker() -> list[dict]:
         pic = library.picture_url(r, extra.get(r["id"], {}).get("files"))
         out.append({"id": r["id"], "name": r["name"], "category": r["category"] or "", "pic": library.thumb_url(r["id"], pic),
                     "full": pic})
+    _picker_cache.update(data=out, at=time.monotonic(), db=str(config.DATA_DIR))
     return out
 
 

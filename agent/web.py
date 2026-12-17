@@ -19,7 +19,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
 from . import (auth, brain, config, core, costs, db, faces, guard, jobs, tools, library, media, replies, studio, thumbs, video, whatsapp,
-               youtube, zoho)
+               youtube, ytmeta, zoho)
 
 log = logging.getLogger("agent")
 HERE = Path(__file__).parent
@@ -41,6 +41,7 @@ def _local(ts: str | None) -> str:
 
 templates.env.filters["local"] = _local
 templates.env.filters["fromjson"] = lambda s: json.loads(s or "{}")
+templates.env.filters["hashtags"] = lambda s: ytmeta.hashtag_line(json.loads(s or "[]"))
 
 
 def _wa_html(text: str):
@@ -840,7 +841,7 @@ async def video_script(vid: int, title: str = Form(...), script: str = Form(...)
     if not v or v["status"] not in ("script_ready", "failed"):
         return back("/videos/library", "This video can't be changed now")
     video.update(vid, title=title.strip(), script=script.strip(), description=description.strip(),
-                 tags=json.dumps([t.strip() for t in tags.split(",") if t.strip()]))
+                 tags=json.dumps(ytmeta.clean_tags(tags) if tags.strip() else []))
     if action == "reject":
         video.update(vid, status="rejected")
         return back("/videos/library", "Script rejected")
@@ -864,7 +865,7 @@ async def video_details(vid: int, title: str = Form(...), description: str = For
     if not v or v["status"] not in ("ready", "failed"):
         return back("/videos/library", "This video can't be changed now")
     video.update(vid, title=title.strip(), description=description.strip(),
-                 tags=json.dumps([t.strip() for t in tags.split(",") if t.strip()]))
+                 tags=json.dumps(ytmeta.clean_tags(tags) if tags.strip() else []))
     return back(f"/videos/library#v{vid}", "Saved")
 
 
@@ -966,7 +967,7 @@ async def video_create_page(request: Request):
     products = studio.products_for_picker()
     presenters: list = []
     if config.is_set("HEYGEN_API_KEY"):   # Indian-looking presenters, cheapest first (saved copy, no waiting)
-        (looks, voices), _ = await _heygen_lists()
+        (looks, voices), _ = await _heygen_lists(wait=0.5)
         _check_faces()
         presenters = video.shortlist(looks, voices, db.get_setting("heygen_avatar_id") or "")[0]
     return render(request, "video_create.html", products=products, categories=studio.categories(products),
@@ -974,10 +975,26 @@ async def video_create_page(request: Request):
                   max_words=video.MAX_WORDS, heygen=config.is_set("HEYGEN_API_KEY"), max_images=studio.MAX_IMAGES)
 
 
+@app.post("/videos/details-draft")
+async def video_create_details(name: str = Form(""), script: str = Form(""), product_ids: list[str] = Form([])):
+    """Create page: the agent writes the YouTube title, description and hashtags for him to check and change."""
+    ids = [p for p in dict.fromkeys(x.strip() for x in product_ids) if p][:10]
+    if not name.strip() and not ids:
+        return JSONResponse({"error": "Choose a product or type the name first"}, status_code=400)
+    if not name.strip():
+        with db.connect() as c:
+            r = c.execute("SELECT name FROM products WHERE id=?", (ids[0],)).fetchone()
+        name = r["name"] if r else ""
+    meta = await ytmeta.write(" ".join(name.split())[:120], script.strip(), ids)
+    return {"title": meta["title"], "description": meta["description"], "hashtags": ytmeta.hashtag_line(meta["tags"]),
+            "count": len(meta["tags"])}
+
+
 @app.post("/videos/create")
 async def video_create(name: str = Form(""), price: str = Form(""), script: str = Form(""),
                        product_ids: list[str] = Form([]), images: list[UploadFile] = File([]), hold: str = Form(""),
-                       avatar_id: str = Form("")):
+                       avatar_id: str = Form(""), title: str = Form(""), description: str = Form(""),
+                       hashtags: str = Form("")):
     if not name.strip():
         return back("/videos/create", "Type the product name")
     if not config.is_set("HEYGEN_API_KEY"):
@@ -992,7 +1009,7 @@ async def video_create(name: str = Form(""), price: str = Form(""), script: str 
         if data and len(data) <= library.MAX_BYTES:
             uploads.append(data)
     ids = [p for p in dict.fromkeys(x.strip() for x in product_ids) if p][:10]
-    vid = studio.create(name, price, script, ids, uploads, hold == "1", avatar_id)
+    vid = studio.create(name, price, script, ids, uploads, hold == "1", avatar_id, title, description, hashtags)
     _spawn(studio.make(vid))
     return back(f"/videos/library#v{vid}", "Making the video. It takes 5 to 15 minutes and then shows here, ready to schedule.")
 

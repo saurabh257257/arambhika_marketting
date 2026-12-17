@@ -9,7 +9,7 @@
     <label>What the presenter says <span class="{{ 'error' if secs > 30 else 'muted' }}">({{ v.script.split()|length }} words, about {{ secs }} seconds{% if secs > 30 %}: too long, the limit is 30 seconds{% endif %})</span>
       <textarea name="script" rows="6">{{ v.script }}</textarea></label>
     <label>YouTube description <textarea name="description" rows="3">{{ v.description }}</textarea></label>
-    <label>Tags (comma separated) <input name="tags" value="{{ (v.tags|fromjson)|join(', ') }}"></label>
+    <label>Hashtags <textarea name="tags" rows="2">{{ v.tags|hashtags }}</textarea></label>
     <div class="row">
       <button class="primary" name="action" value="render">Approve script &amp; make video</button>
       <button name="action" value="save">Save</button><button class="small" name="action" value="reject">Reject</button></div>
@@ -27,7 +27,7 @@
     <form method="post" action="/videos/{{ v.id }}/details" style="flex:1;min-width:260px">
       <label>Title <input name="title" value="{{ v.title }}" maxlength="100"></label>
       <label>Description <textarea name="description" rows="4">{{ v.description }}</textarea></label>
-      <label>Tags <input name="tags" value="{{ (v.tags|fromjson)|join(', ') }}"></label>
+      <label>Hashtags <textarea name="tags" rows="2">{{ v.tags|hashtags }}</textarea></label>
       <button class="small">Save changes</button>
       {% if v.status == 'ready' %}<p class="muted small">Length: about {{ ((v.script.split()|length) / 2.3)|round|int }} seconds.</p>{% endif %}
       <details><summary class="small">Script</summary><p class="small">{{ v.script }}</p></details>

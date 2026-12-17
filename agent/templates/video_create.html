@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block title %}Create video · Arambhika{% endblock %}{% block body %}
 <section class="card brandbar">
-  <img src="/static/brand/logo.png" alt="Arambhika">
+  <img src="/static/brand/logo-small.png" alt="Arambhika" width="137" height="38">
   <span class="site">{{ settings.ad_website or 'www.arambhika.com' }} · WhatsApp / Call {{ settings.ad_phone or '93155 45821' }}</span>
 </section>
 
@@ -38,6 +38,19 @@
 
   <label>Script <span class="muted small" id="count">Leave empty and the agent writes it. Max 30 seconds.</span>
     <textarea name="script" id="script" rows="5" placeholder="What the presenter says, in simple words. About 60 words is 30 seconds."></textarea></label>
+
+  <div class="ytbox">
+    <div class="row between"><b>YouTube title, description and hashtags</b>
+      <button type="button" class="small" id="ytwrite">✨ Write with agent</button></div>
+    <p class="muted small" id="ytnote">Written by the agent when you choose a product. Change anything you like. Left empty, the agent writes them when the video is made.</p>
+    <label>Title <span class="muted small" id="tcount"></span>
+      <input name="title" id="yttitle" maxlength="100" placeholder="e.g. Pure Nickel Strip 8 mm for 18650 packs #Shorts"></label>
+    <label>Description
+      <textarea name="description" id="ytdesc" rows="5" placeholder="What it is, who it is for, WhatsApp / Call, website"></textarea></label>
+    <label>Hashtags <span class="muted small" id="hcount"></span>
+      <textarea name="hashtags" id="ythash" rows="3" placeholder="#Shorts #Arambhika #NickelStrip #LithiumIonBattery …"></textarea></label>
+    <p class="muted small">Hashtags go at the end of the YouTube description and in the video's search tags. #Shorts is always added. No prices here.</p>
+  </div>
 
   <label>Extra pictures of your own <span class="muted small">(optional)</span> <span class="muted small">(up to {{ max_images }} pictures in total; they take turns on screen)</span>
     <input type="file" name="images" accept="image/*" multiple></label>
@@ -93,6 +106,42 @@
     if (c.checked && (!pname.value.trim() || pname.dataset.auto === "1")) { pname.value = c.dataset.name; pname.dataset.auto = "1"; }
     sync();
   }));
+  // YouTube title, description and hashtags
+  const yt = {title: document.getElementById("yttitle"), desc: document.getElementById("ytdesc"), hash: document.getElementById("ythash")};
+  const tcount = document.getElementById("tcount"), hcount = document.getElementById("hcount");
+  const ytnote = document.getElementById("ytnote"), ytbtn = document.getElementById("ytwrite");
+  function ytcounts() {
+    tcount.textContent = yt.title.value.length ? yt.title.value.length + " / 100" : "";
+    const n = (yt.hash.value.match(/#?[^\s#,]+/g) || []).length;
+    hcount.textContent = n ? n + " hashtags" : "";
+  }
+  Object.values(yt).forEach(el => el.addEventListener("input", () => { el.dataset.touched = "1"; ytcounts(); }));
+  let busy = false, timer = null;
+  async function ytfill(force) {
+    if (busy) return;
+    const ids = [...document.querySelectorAll('.picker input[type=checkbox]:checked')].map(c => c.value);
+    if (!pname.value.trim() && !ids.length) { ytnote.textContent = "Choose a product or type the name first."; return; }
+    if (!force && Object.values(yt).some(el => el.value.trim())) return;   // never overwrite what is there
+    busy = true; ytbtn.disabled = true; ytnote.textContent = "The agent is writing them (about 10 seconds)…";
+    const fd = new FormData();
+    fd.append("name", pname.value); fd.append("script", script.value); ids.forEach(i => fd.append("product_ids", i));
+    try {
+      const r = await fetch("/videos/details-draft", {method: "POST", body: fd});
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "failed");
+      yt.title.value = d.title; yt.desc.value = d.description; yt.hash.value = d.hashtags;
+      ytnote.textContent = "Written by the agent. Change anything you like.";
+    } catch (e) { ytnote.textContent = "Could not write them now (" + e.message + "). Type them, or leave empty and the agent writes them later."; }
+    busy = false; ytbtn.disabled = false; ytcounts();
+  }
+  ytbtn.addEventListener("click", () => {
+    if (Object.values(yt).some(el => el.dataset.touched === "1" && el.value.trim()) && !confirm("Replace what you typed?")) return;
+    Object.values(yt).forEach(el => { el.dataset.touched = ""; }); ytfill(true);
+  });
+  document.querySelectorAll('.picker input[type=checkbox]').forEach(c => c.addEventListener("change", () => {
+    clearTimeout(timer); if (c.checked) timer = setTimeout(() => ytfill(false), 1500);
+  }));
+  ytcounts();
   document.getElementById("create").addEventListener("submit", () => { go.disabled = true; go.textContent = "Uploading…"; });
 })();
 </script>

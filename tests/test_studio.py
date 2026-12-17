@@ -54,7 +54,7 @@ def test_create_page_lists_products_and_brand(monkeypatch):
     with TestClient(web.app, base_url="https://testserver") as client:
         client.post("/login", data={"password": "abcdefghij"})
         page = client.get("/videos/create").text
-        assert "/static/brand/logo.png" in page and "www.arambhika.com" in page
+        assert "/static/brand/logo-small.png" in page and "www.arambhika.com" in page
         assert 'name="product_ids" value="p1"' in page and "Cell Holder 18650" in page and "/thumb/product/p1?v=" in page
         assert 'value="a_rahul"' in page and "Rahul Business" in page and '<option value="holders">Holders' in page
         assert 'data-cat="nickel"' in page
@@ -114,8 +114,11 @@ def test_create_video_with_held_product_and_price(monkeypatch):
         assert "HeyGen is making the video" in client.get("/videos/library").text
 
 
-def test_held_look_failure_falls_back_to_presenter(monkeypatch):
+def test_held_look_failure_falls_back_to_presenter(monkeypatch, claude):
     _setup()
+    fake = claude([("youtube_details", {"title": "Strong 18650 Cell Holder for battery packs",
+                                        "description": "Cell holder for 18650 packs.\nRate Rs 2 per piece.\n#Holder",
+                                        "hashtags": ["#Cell Holder", "18650", "Shorts", "Price450"]})])
     vid = studio.create("Cell Holder", "", "Strong holder. WhatsApp karo.", ["p2"], [_jpg()], True)
 
     def handler(request: httpx.Request):
@@ -132,6 +135,12 @@ def test_held_look_failure_falls_back_to_presenter(monkeypatch):
     asyncio.run(studio.make(vid))
     v = video.get(vid)
     assert v["status"] == "rendering" and v["hold_look"] == "" and "not on your plan" in v["error"]
+    # He left title, description and hashtags empty: the agent wrote them, without prices, many hashtags
+    assert len(fake.requests) == 1 and "Strong holder" in fake.requests[0]["messages"][0]["content"]
+    assert v["title"] == "Strong 18650 Cell Holder for battery packs #Shorts"
+    assert "Rate" not in v["description"] and "#Holder" not in v["description"] and "Cell holder" in v["description"]
+    tags = json.loads(v["tags"])
+    assert tags[:3] == ["Shorts", "CellHolder", "18650"] and "Price450" not in tags and 15 <= len(tags) <= 25
 
 
 def test_schedule_youtube_posts_when_due_instagram_only_saved(monkeypatch):
@@ -243,3 +252,50 @@ def test_library_uses_small_posters_not_whole_videos(tmp_path):
     with TestClient(web.app, base_url="https://testserver") as client:
         client.post("/login", data={"password": "abcdefghij"})
         assert client.get("/videos/999/poster.jpg").status_code == 404
+
+
+def test_youtube_details_on_create_page_and_used_on_upload(monkeypatch, claude):
+    from agent import web, ytmeta
+    _setup()
+    claude([("youtube_details", {"title": "Pure Nickel Strip 8 mm", "description": "Nickel strip for packs.",
+                                 "hashtags": [f"Tag{i}" for i in range(30)]})])
+    started = []
+    monkeypatch.setattr(web, "_spawn", lambda coro: started.append(coro))
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        page = client.get("/videos/create").text
+        assert 'name="title"' in page and 'name="hashtags"' in page and "Write with agent" in page
+        r = client.post("/videos/details-draft", data={"product_ids": ["p1"], "script": ""})
+        d = r.json()
+        assert r.status_code == 200, r.text
+        assert d["title"] == "Pure Nickel Strip 8 mm #Shorts" and d["hashtags"].startswith("#Shorts #Tag0 ")
+        assert d["count"] == 25
+        assert client.post("/videos/details-draft", data={}).status_code == 400
+        client.post("/videos/create", data={"name": "Nickel Strip 8 mm", "script": "Nickel strip. WhatsApp karo.",
+                                            "product_ids": ["p1"], "title": "My own title",
+                                            "description": "My words", "hashtags": "#Nickel strip, #18650, #shorts"},
+                    follow_redirects=False)
+    started[0].close()   # the HeyGen part is tested above
+    v = video.get(1)
+    assert v["title"] == "My own title" and v["description"] == "My words"
+    assert json.loads(v["tags"]) == ["Shorts", "NickelStrip", "18650"]
+    asyncio.run(studio.fill_details(1, v["script"]))   # all given: no agent call (the fake has no turns left)
+    sent = {}
+
+    async def fake_upload(path, title, description, tags, privacy):
+        sent.update(title=title, description=description, tags=tags)
+        return "yt1"
+    monkeypatch.setattr(youtube, "upload", fake_upload)
+
+    async def keep_plain(vid):
+        p = video.plain_path(vid)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x")
+        return p
+    monkeypatch.setattr(video, "keep_plain", keep_plain)
+    asyncio.run(video.upload_youtube(1))
+    assert sent["title"] == "My own title #Shorts"
+    assert sent["description"] == "My words\n\n#Shorts #NickelStrip #18650"
+    assert sent["tags"] == ["Shorts", "NickelStrip", "18650"]
+    assert ytmeta.final_description("Has #tags already", ["Shorts"]) == "Has #tags already"
+    assert sum(len(t) + 1 for t in ytmeta.api_tags(["x" * 39] * 30)) <= 500

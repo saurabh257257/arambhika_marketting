@@ -228,7 +228,7 @@ def test_youtube_pages(monkeypatch):
         assert "42.5" in page and "12 subscribers" in page and "Hello there" not in page
         assert "Connect YouTube" not in page and '<option value="1"' in page
         client.post("/videos/1/details", data={"title": "New title #Shorts", "description": "D2", "tags": "a, b"})
-        assert video.get(1)["title"] == "New title #Shorts" and json.loads(video.get(1)["tags"]) == ["a", "b"]
+        assert video.get(1)["title"] == "New title #Shorts" and json.loads(video.get(1)["tags"]) == ["Shorts", "a", "b"]
         page = client.get("/youtube/comments").text
         assert "Rate for 18650 holder?" in page
         client.post("/youtube/draft", data={"cid": "c1", "comment": "Rate for 18650 holder?", "text": ""})

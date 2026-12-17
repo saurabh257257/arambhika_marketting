@@ -693,7 +693,10 @@ async def upload_youtube(vid: int, plain: bool = False) -> str:
         path = ad
     else:
         path = plain_path(vid) if plain_path(vid).exists() else await keep_plain(vid)
-    return await youtube.upload(path, v["title"], v["description"], json.loads(v["tags"] or "[]"),
+    from . import ytmeta
+    tags = ytmeta.clean_tags(json.loads(v["tags"] or "[]"))
+    return await youtube.upload(path, ytmeta.final_title(v["title"], v["product_name"] or ""),
+                                ytmeta.final_description(v["description"], tags), ytmeta.api_tags(tags),
                                 db.get_setting("youtube_privacy"))
 
 
