@@ -68,7 +68,7 @@
       {% if v.preview %}<button type="button" class="small" data-audio="{{ v.preview }}" aria-label="Listen">▶</button>{% else %}<span class="small muted">no sample</span>{% endif %}
       <label class="row"><input type="radio" name="heygen_voice_id" value="{{ v.id }}" {{ 'checked' if settings.heygen_voice_id == v.id }} style="width:auto">
         <span><b>{{ v.name }}</b> <span class="muted small">{{ v.language }} · {{ v.gender or '?' }}</span>
-        {% if v.current %}<span class="tag">Now using</span>{% endif %}</span></label>
+        {% if v.own %}<span class="tag">Our own</span>{% endif %}{% if v.current %}<span class="tag">Now using</span>{% endif %}</span></label>
     </div>
   {% endfor %}
   </div>
@@ -85,8 +85,21 @@
   {% if new_error %}<p class="error">Last try: {{ new_error }}</p>{% endif %}
   <label>Describe him <textarea name="description" rows="3" maxlength="1000">{{ new_prompt }}</textarea></label>
   <label>Or a photo instead (front facing, upper body, good light) <input type="file" name="photo" accept="image/*"></label>
-  <label class="check"><input type="checkbox" name="agree" value="1"> The person in the photo agreed to be our presenter</label>
-  <button class="primary" {{ 'disabled' if making }} onclick="return confirm('Make a new presenter on HeyGen for about $1.32?')">Make presenter</button>
+  <label>Our own voice (optional): a recording of the person talking <input type="file" name="voice" accept="audio/*,video/*,.m4a,.mp3,.wav,.ogg,.opus,.aac"></label>
+  <details class="muted small"><summary>How to record the voice</summary>
+    <ol>
+      <li>Sit in a quiet room with soft things around (no fan, no echo). Hold the phone about a hand's length from the mouth.</li>
+      <li>Open the phone's voice recorder (or WhatsApp: record a voice note to yourself and save it).</li>
+      <li>Talk normally for about <b>1 minute</b>, in the Hindi + English mix the videos use. For example, read a product description aloud: what it is, who it is for, why Arambhika.</li>
+      <li>Choose the file here. Any phone format works (m4a, mp3, wav, ogg, WhatsApp voice note). We use the first 2 minutes.</li>
+    </ol>
+    <p>No fee to make the voice; its speech is part of each video's normal cost. Only record someone who agreed.</p>
+  </details>
+  <label class="check"><input type="checkbox" name="agree" value="1"> The person in the photo and recording agreed to be our presenter</label>
+  <div class="row">
+    <button class="primary" {{ 'disabled' if making }} onclick="return confirm('Make a new presenter on HeyGen for about $1.32?')">Make presenter</button>
+    <button name="only_voice" value="1" {{ 'disabled' if making }}>Only add the voice</button>
+  </div>
 {% else %}
 <div class="card">
   <label>HeyGen avatar id <input name="heygen_avatar_id" value="{{ settings.heygen_avatar_id }}" placeholder="avatar id"></label>
