@@ -1,0 +1,50 @@
+{% extends "base.html" %}{% block title %}Costs · Arambhika{% endblock %}{% block body %}
+{% macro usd(x) %}${{ '%.2f'|format(x) if x >= 0.01 or x == 0 else '%.3f'|format(x) }}{% endmacro %}
+{% macro rs(x) %}₹{{ '{:,.0f}'.format(x * inr) }}{% endmacro %}
+<section class="card">
+  <h2>What the agent costs</h2>
+  <p class="muted small">India time. "This week" is the last 7 days, today included. "This month" is from the 1st until now ({{ s.month_days }} of {{ s.days_in_month }} days).</p>
+  <table class="costs">
+    <thead><tr><th>Service</th><th class="num">Today</th><th class="num">This week</th><th class="num">This month</th><th class="how">How it is counted</th></tr></thead>
+    <tbody>
+    {% for r in s.rows %}
+      <tr><td><b>{{ r.name }}</b></td>
+        <td class="num">{{ usd(r.today) }}</td><td class="num">{{ usd(r.week) }}</td><td class="num">{{ usd(r.month) }}</td>
+        <td class="small muted how">
+        {% if r.key == 'claude' %}Real: from the tokens of each call ({{ s.calls.today }} today, {{ s.calls.month }} this month).{% if budget %} Budget {{ usd(budget) }} a month: {{ '%.0f'|format(100 * r.month / budget) }}% used.{% endif %}
+        {% elif r.key == 'heygen' %}Estimate: video length × HeyGen's API price per minute ({{ s.videos.today }} today, {{ s.videos.month }} this month). HeyGen bills from your plan's credits.{% if heygen.label %} Account: {{ heygen.label }}.{% endif %}
+        {% elif r.key == 'whatsapp' %}Estimate: {{ s.wa.month[0] }} replies sent this month. The first {{ wa_free }} a month are free, then ₹{{ wa_inr }} each (Meta, from 1 Oct 2026).{% if s.wa.month[1] %} Paid this month: {{ s.wa.month[1] }}.{% endif %}
+        {% else %}Fixed: {{ usd(droplet_monthly) }} a month, spread over the days.{% endif %}
+        </td></tr>
+    {% endfor %}
+    </tbody>
+    <tfoot><tr><th>Total</th>
+      {% for k in ['today','week','month'] %}<th class="num">{{ usd(s.totals[k]) }}<br><span class="small muted">{{ rs(s.totals[k]) }}</span></th>{% endfor %}
+      <th class="small muted how">Rupees at ₹{{ '%g'|format(inr) }} per dollar, before GST.</th></tr></tfoot>
+  </table>
+</section>
+
+<section class="card">
+  <h2>Day by day (last 14 days)</h2>
+  <table class="costs">
+    <thead><tr><th>Day</th><th class="num">Claude</th><th class="num">HeyGen</th><th class="num">WhatsApp</th><th class="num">Server</th><th class="num">Total</th></tr></thead>
+    <tbody>{% for d in days %}<tr><td>{{ d.day }}</td><td class="num">{{ usd(d.claude) }}</td><td class="num">{{ usd(d.heygen) }}</td><td class="num">{{ usd(d.whatsapp) }}</td><td class="num">{{ usd(d.droplet) }}</td><td class="num"><b>{{ usd(d.total) }}</b></td></tr>{% endfor %}</tbody>
+  </table>
+</section>
+
+{% if videos %}
+<section class="card">
+  <h2>Latest HeyGen videos</h2>
+  <table class="costs"><tbody>{% for v in videos %}<tr><td class="small">{{ v.ts[:10] }}</td><td>{{ v.item }}</td><td class="num">{{ usd(v.usd) }}</td></tr>{% endfor %}</tbody></table>
+</section>
+{% endif %}
+
+<form method="post" action="/costs" class="card">
+  <h2>Prices used</h2>
+  <div class="grid2">
+    <label>Server price per month (US$) <input type="number" step="0.01" min="0" name="droplet_monthly_usd" value="{{ droplet_monthly }}"></label>
+    <label>Rupees per US dollar (for the ₹ totals) <input type="number" step="0.01" min="1" name="usd_to_inr" value="{{ inr }}"></label>
+  </div>
+  <button class="primary">Save</button>
+</form>
+{% endblock %}

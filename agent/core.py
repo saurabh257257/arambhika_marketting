@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
 import anthropic
@@ -96,14 +96,14 @@ def record(task: str, model: str, u: Any) -> float:
 def month_spend() -> float:
     start = datetime.now(config.TZ).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     with db.connect() as c:
-        return c.execute("SELECT COALESCE(SUM(usd),0) FROM usage WHERE ts>=?", (db.iso(start),)).fetchone()[0]
+        return c.execute("SELECT COALESCE(SUM(usd),0) FROM usage WHERE ts>=?", (db.iso(start.astimezone(timezone.utc)),)).fetchone()[0]
 
 
 def spend_by_task() -> list[dict[str, Any]]:
     start = datetime.now(config.TZ).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     with db.connect() as c:
         rows = c.execute("SELECT task, COUNT(*) n, SUM(usd) usd FROM usage WHERE ts>=? GROUP BY task ORDER BY usd DESC",
-                         (db.iso(start),)).fetchall()
+                         (db.iso(start.astimezone(timezone.utc)),)).fetchall()
     return [dict(r) for r in rows]
 
 

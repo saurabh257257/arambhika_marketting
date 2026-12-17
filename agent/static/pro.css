@@ -111,3 +111,8 @@ label.row input[type=checkbox],label.check input{width:auto;min-width:0;flex:0 0
 .msg .media img,.msg .media video{max-width:min(320px,100%);max-height:320px;border-radius:8px;display:block;margin-bottom:6px}
 .msg .media audio{max-width:100%;margin-bottom:6px}
 .msg .media .file{display:inline-block;margin-bottom:6px}
+table.costs th,table.costs td{padding:7px 10px;text-align:left;vertical-align:top}
+table.costs .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+table.costs tfoot th{border-top:2px solid #d1d5db}
+.card table.costs{margin-top:8px}
+@media (max-width:640px){table.costs .how{display:none}}

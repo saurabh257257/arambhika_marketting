@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from . import adstyle, brain, config, db, faces, youtube
+from . import adstyle, brain, config, costs, db, faces, youtube
 
 log = logging.getLogger("agent.video")
 HEYGEN = "https://api.heygen.com"
@@ -66,7 +66,7 @@ def init() -> None:
         # ad version: '' | making | done | failed. Create page videos: source='custom', price he typed, own
         # pictures (file names under images_dir), hold = presenter holds the product, hold_look = that HeyGen look.
         for col in ("ad_status", "ad_error", "ad_facts", "source", "price", "images", "hold", "hold_look",
-                    "product_ids", "avatar_id"):
+                    "product_ids", "avatar_id", "engine"):
             if col not in cols:
                 c.execute(f"ALTER TABLE videos ADD COLUMN {col} TEXT DEFAULT ''")
 
@@ -391,7 +391,7 @@ async def _start_render(vid: int, v, s: dict, resolution: str) -> str:
         data = {}
     if r.status_code >= 400 or not data.get("video_id"):
         return _err_text(r)
-    update(vid, status="rendering", heygen_id=data["video_id"], error="")
+    update(vid, status="rendering", heygen_id=data["video_id"], error="", engine=engine or "")
     db.log("video", f"HeyGen started '{v['title']}' ({resolution}, {ENGINE_NAMES.get((body.get('engine') or {}).get('type', ''), 'HeyGen default engine')})")
     return ""
 
@@ -428,6 +428,11 @@ async def poll_rendering() -> None:
                    ad_status="making" if ad else "")
             secs = d.get("duration")
             db.log("video", f"Video ready: {v['title']}" + (f" ({round(secs)} s)" if secs else ""))
+            try:
+                costs.add_heygen(v["heygen_id"], v["title"], float(secs or est_seconds(v["script"] or "")),
+                                 v["engine"] or "avatar_iii")
+            except Exception as e:
+                log.warning("HeyGen cost not recorded: %s", e)
             if ad:
                 start_ad(v["id"])   # adds logo, product, facts and contact; then asks for approval
             else:
