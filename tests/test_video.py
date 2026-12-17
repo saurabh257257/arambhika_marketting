@@ -474,3 +474,22 @@ def test_new_presenter_photo_needs_consent(monkeypatch):
         assert "agreed" in r.text and "new_presenter" not in started
         client.post("/videos/presenter/new", data={"description": "Indian man"})
         assert "new_presenter" in started
+
+
+def test_presenter_waiting_for_consent_stops_with_a_clear_message(monkeypatch):
+    config.set_values({"HEYGEN_API_KEY": "hg"})
+    monkeypatch.setattr(video, "NEW_PRESENTER_POLL", 0)
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/v3/avatars":
+            return httpx.Response(200, json={"data": {"avatar_item": {"id": "own2", "status": "pending_consent"}}})
+        raise AssertionError(request.url)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(video.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler)))
+    db.set_setting("heygen_avatar_id", "old")
+    try:
+        asyncio.run(video.make_presenter(photo=_jpeg()))
+        raise AssertionError("should stop")
+    except RuntimeError as e:
+        assert "consent" in str(e)
+    assert db.get_setting("heygen_avatar_id") == "old"
