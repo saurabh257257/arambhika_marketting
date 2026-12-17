@@ -1,10 +1,27 @@
 {% extends "base.html" %}{% block title %}Library · Arambhika{% endblock %}{% block body %}
-<div class="row between"><h1>Library</h1><a href="/videos/create"><button class="primary small">Create a video</button></a></div>
+<div class="row between"><h1>Library</h1><span class="row"><a href="/videos/create"><button class="primary small">AI Video</button></a> <a href="/videos/nonai"><button class="primary small">Non-AI Video</button></a></span></div>
 
 {% if lib.making %}<section class="card"><h2>Being made</h2>
   <ul class="steps">{% for v in lib.making %}<li id="v{{ v.id }}"><b>{{ v.product_name or v.title }}</b>
-    <span class="muted small">· {% if v.status == 'making' %}{{ 'Making the presenter with the product' if v.hold else 'Preparing pictures and script' }}{% elif v.status == 'rendering' %}HeyGen is making the video (3 to 10 minutes){% elif v.status == 'uploading' %}Uploading to YouTube{% else %}Adding logo, name, price and pictures (2 to 4 minutes){% endif %}</span></li>{% endfor %}</ul>
-  <p class="muted small">Refresh to check. You get an alert when it is ready.</p></section>{% endif %}
+    <span class="muted small" {% if v.source == 'slides' and v.status == 'making' %}data-progress="{{ v.id }}"{% endif %}>· {% if v.source == 'slides' and v.status == 'making' %}Making the picture video…{% elif v.status == 'making' %}{{ 'Making the presenter with the product' if v.hold else 'Preparing pictures and script' }}{% elif v.status == 'rendering' %}HeyGen is making the video (3 to 10 minutes){% elif v.status == 'uploading' %}Uploading to YouTube{% else %}Adding logo, name, price and pictures (2 to 4 minutes){% endif %}</span></li>{% endfor %}</ul>
+  <p class="muted small">Refresh to check. You get an alert when it is ready.</p></section>
+<script>
+(function () {   // picture videos: show how far they are, reload when one is done
+  const els = document.querySelectorAll("[data-progress]");
+  if (!els.length) return;
+  async function tick() {
+    for (const el of els) {
+      try {
+        const d = await (await fetch("/videos/" + el.dataset.progress + "/progress")).json();
+        if (d.status !== "making") { if (location.search) location.replace(location.pathname + "#v" + el.dataset.progress); else location.reload(); return; }
+        el.textContent = "· " + (d.waiting ? "Waiting for " + d.waiting + " video(s) before it" : "Making the picture video: " + d.percent + "%");
+      } catch (e) {}
+    }
+    setTimeout(tick, 4000);
+  }
+  tick();
+})();
+</script>{% endif %}
 
 
 <section class="vgrid">
@@ -18,7 +35,7 @@
     {% if v.error and v.status != 'failed' %}<div class="muted small">{{ v.error[:200] }}</div>{% endif %}
     {% if v.ad_status == 'failed' %}<div class="error small">Logo and pictures could not be added; this is the plain video.</div>{% endif %}
     <div class="row">
-      {% if v.status == 'failed' and (v.source or '') == 'custom' and not v.video_url %}
+      {% if v.status == 'failed' and (v.source or '') in ['custom', 'slides'] and not v.video_url %}
         <form method="post" action="/videos/{{ v.id }}/retry"><button class="small primary">Try again</button></form>
       {% elif v.status in ['ready', 'published'] %}
         <a href="/videos/schedule?v={{ v.id }}"><button class="small primary" type="button">Schedule</button></a>
