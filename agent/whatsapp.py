@@ -20,6 +20,60 @@ class Inbound:
     kind: str
     text: str
     number_id: str = ""
+    media: dict | None = None   # {"id", "mime", "filename", "voice"} for photos, files, voice notes, videos, stickers
+
+
+MEDIA_KINDS = ("image", "video", "document", "audio", "sticker")
+LABELS = {"image": "photo", "video": "video", "document": "file", "audio": "audio", "sticker": "sticker"}
+
+
+def describe(m: dict) -> tuple[str, dict | None]:
+    """The text we keep for one incoming WhatsApp message, plus its media details if it carries a file."""
+    kind = m.get("type", "unknown")
+    if kind == "text":
+        return m.get("text", {}).get("body", ""), None
+    if kind == "button":
+        return m.get("button", {}).get("text", ""), None
+    if kind == "interactive":
+        it = m.get("interactive", {})
+        return (it.get("button_reply") or it.get("list_reply") or {}).get("title", ""), None
+    if kind in MEDIA_KINDS:
+        obj = m.get(kind, {}) or {}
+        voice = kind == "audio" and bool(obj.get("voice"))
+        label = "voice note" if voice else LABELS[kind]
+        if kind == "document" and obj.get("filename"):
+            label += f": {obj['filename']}"
+        caption = (obj.get("caption") or "").strip()
+        text = f"[{label}]" + (f" {caption}" if caption else "")
+        media = {"id": obj.get("id", ""), "mime": (obj.get("mime_type") or "").split(";")[0].strip(),
+                 "filename": obj.get("filename", ""), "voice": voice, "kind": kind}
+        return text, media if media["id"] else None
+    if kind == "location":
+        loc = m.get("location", {})
+        where = " ".join(x for x in (loc.get("name", ""), loc.get("address", "")) if x)
+        lat, lng = loc.get("latitude"), loc.get("longitude")
+        link = f" https://maps.google.com/?q={lat},{lng}" if lat is not None and lng is not None else ""
+        return f"[location] {where}{link}".replace("  ", " ").strip(), None
+    if kind == "contacts":
+        parts = []
+        for c in m.get("contacts", []) or []:
+            name = (c.get("name") or {}).get("formatted_name", "")
+            phones = ", ".join(p.get("phone", "") for p in c.get("phones", []) or [] if p.get("phone"))
+            parts.append(" ".join(x for x in (name, phones) if x))
+        return "[contact card] " + "; ".join(p for p in parts if p), None
+    if kind == "reaction":
+        return f"[reaction] {(m.get('reaction') or {}).get('emoji', '')}".strip(), None
+    if kind == "order":
+        items = (m.get("order") or {}).get("product_items", []) or []
+        lines = [f"{i.get('quantity', '?')} x {i.get('product_retailer_id', '?')} @ {i.get('item_price', '?')} "
+                 f"{i.get('currency', '')}".strip() for i in items]
+        return "[order from catalog] " + "; ".join(lines), None
+    if kind == "unsupported":
+        err = (m.get("errors") or [{}])[0]
+        why = (err.get("error_data") or {}).get("details") or err.get("title") or "type not supported"
+        return (f"[unsupported message: WhatsApp did not pass it on ({why}). Often a view-once photo, a poll, "
+                "an event or a new kind of message]"), None
+    return f"[{kind}]", None
 
 
 def valid_signature(body: bytes, header: str | None) -> bool:
@@ -62,23 +116,13 @@ def parse(payload: dict) -> list[Inbound]:
             names = {c.get("wa_id"): c.get("profile", {}).get("name", "") for c in value.get("contacts", [])}
             for m in value.get("messages", []):
                 kind = m.get("type", "unknown")
-                if kind == "text":
-                    text = m.get("text", {}).get("body", "")
-                elif kind == "button":
-                    text = m.get("button", {}).get("text", "")
-                elif kind == "interactive":
-                    it = m.get("interactive", {})
-                    text = (it.get("button_reply") or it.get("list_reply") or {}).get("title", "")
-                elif kind in ("image", "video", "document", "audio", "sticker"):
-                    text = m.get(kind, {}).get("caption", "") or f"[{kind}]"
-                elif kind == "location":
-                    loc = m.get("location", {})
-                    text = f"[location] {loc.get('name', '')} {loc.get('address', '')}".strip()
-                else:
-                    text = f"[{kind}]"
+                text, media = describe(m)
+                if m.get("referral"):  # came from a click-to-WhatsApp ad or post
+                    ref = m["referral"]
+                    text += f"\n[came from ad/post: {ref.get('headline') or ref.get('source_url') or ref.get('source_type', '')}]"
                 sender = m.get("from", "")
                 out.append(Inbound(m.get("id", ""), sender, names.get(sender, ""), kind, text,
-                                   meta.get("phone_number_id", "")))
+                                   meta.get("phone_number_id", ""), media))
     return out
 
 
