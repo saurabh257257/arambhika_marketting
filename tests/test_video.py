@@ -373,6 +373,7 @@ def test_picker_shows_only_cheap_indian_presenters_and_hinglish_voices(monkeypat
         assert "Rahul Business Suit" in page and "Anna in Office" not in page
         assert page.index("Rahul Business Suit") < page.index("Leo")  # cheapest first
         assert "Tom Casual" not in page and "make our own Indian presenter" in page
+        assert "How to record the voice" in page and "Only add the voice" in page
         assert "Madhur" in page and "Jenny" not in page and "Guy" not in page
 
 
@@ -493,3 +494,65 @@ def test_presenter_waiting_for_consent_stops_with_a_clear_message(monkeypatch):
     except RuntimeError as e:
         assert "consent" in str(e)
     assert db.get_setting("heygen_avatar_id") == "old"
+
+
+def _m4a(seconds: int = 8) -> bytes:
+    import subprocess
+    from agent import adstyle
+    return subprocess.run([adstyle.ffmpeg_exe(), "-loglevel", "error", "-f", "lavfi", "-i",
+                           f"sine=frequency=220:duration={seconds}", "-c:a", "aac", "-f", "ipod", "-y", "/tmp/_t.m4a"],
+                          capture_output=True, check=True) and open("/tmp/_t.m4a", "rb").read()
+
+
+def test_make_our_own_voice_from_a_phone_recording(monkeypatch):
+    config.set_values({"HEYGEN_API_KEY": "hg"})
+    monkeypatch.setattr(video, "NEW_PRESENTER_POLL", 0)
+    sent, polls = [], []
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/v3/models/audio/voices" and request.method == "POST":
+            sent.append(json.loads(request.content))
+            return httpx.Response(202, json={"data": {"voice_id": "v_own", "status": "PENDING"}})
+        if request.url.path == "/v3/models/audio/voices/v_own":
+            polls.append(1)
+            return httpx.Response(200, json={"data": {"voice_id": "v_own", "name": "Arambhika voice", "status": "ACTIVE"}})
+        raise AssertionError(request.url)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(video.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler)))
+    got = asyncio.run(video.make_voice(_m4a()))
+    assert got["id"] == "v_own" and db.get_setting("heygen_voice_id") == "v_own" and polls == [1]
+    body = sent[0]
+    assert body["mode"] == "instant" and len(body["audio"]) == 1 and body["audio"][0]["media_type"] == "audio/wav"
+    import base64
+    assert base64.b64decode(body["audio"][0]["data"])[:4] == b"RIFF"
+    try:
+        asyncio.run(video.make_voice(_m4a(2)))
+        raise AssertionError("too short")
+    except RuntimeError as e:
+        assert "5 seconds" in str(e)
+
+
+def test_own_voices_show_first_in_the_picker():
+    voices = [{"id": "p1", "name": "Rahul", "language": "hi", "gender": "male", "fit": 9, "tags": []},
+              {"id": "v_own", "name": "Arambhika voice", "language": "", "gender": "", "fit": 0, "tags": [], "own": True}]
+    _, vo = video.shortlist([], voices)
+    assert [v["id"] for v in vo] == ["v_own", "p1"]
+
+
+def test_voice_upload_needs_consent_and_can_go_alone(monkeypatch):
+    from fastapi.testclient import TestClient
+    from agent import auth, web
+    config.set_values({"HEYGEN_API_KEY": "hg"})
+    fake_heygen(monkeypatch)
+    started, calls = [], []
+    monkeypatch.setattr(web, "_refresh", lambda key, make: started.append(key))
+    monkeypatch.setattr(video, "make_presenter", lambda *a, **kw: calls.append((a, kw)))
+    db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        r = client.post("/videos/presenter/new", data={"only_voice": "1"},
+                        files={"voice": ("me.m4a", b"abc", "audio/mp4")})
+        assert "agreed" in r.text and "new_presenter" not in started
+        r = client.post("/videos/presenter/new", data={"only_voice": "1", "agree": "1"},
+                        files={"voice": ("me.m4a", b"abc", "audio/mp4")})
+        assert "new_presenter" in started and "our own voice" in r.text

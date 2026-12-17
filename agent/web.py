@@ -1053,7 +1053,7 @@ async def video_setup(request: Request, refresh: str = ""):
 
 @app.post("/videos/presenter/new")
 async def video_presenter_new(description: str = Form(""), photo: UploadFile | None = File(None),
-                              agree: str = Form("")):
+                              voice: UploadFile | None = File(None), agree: str = Form(""), only_voice: str = Form("")):
     if not config.is_set("HEYGEN_API_KEY"):
         return back("/videos/setup", "HeyGen key missing (Keys page)")
     if _running.get("new_presenter") and not _running["new_presenter"].done():
@@ -1065,10 +1065,26 @@ async def video_presenter_new(description: str = Form(""), photo: UploadFile | N
         data = await photo.read(library.MAX_BYTES + 1)
         if not data or len(data) > library.MAX_BYTES:
             return back("/videos/setup#new-presenter", "That photo is empty or too big")
-    _refresh("new_presenter", lambda: video.make_presenter(description, data))
-    db.log("video", "Asked HeyGen for our own Indian presenter (" + ("from a photo" if data else "from a description") + ")")
-    return back("/videos/setup#new-presenter", "HeyGen is making the presenter (about $1.32 once). It takes a few "
-                "minutes; it is then chosen for new videos and shows first in the list.")
+    sound = None
+    if voice is not None and voice.filename:
+        if agree != "1":
+            return back("/videos/setup#new-presenter", "Tick the box to confirm the person in the recording agreed")
+        sound = await voice.read(library.MAX_BYTES + 1)
+        if not sound or len(sound) > library.MAX_BYTES:
+            return back("/videos/setup#new-presenter", "That recording is empty or too big (20 MB at most)")
+    if only_voice:
+        if not sound:
+            return back("/videos/setup#new-presenter", "Choose a voice recording first")
+        _refresh("new_presenter", lambda: video.make_presenter("", None, voice=sound))
+        db.log("video", "Asked HeyGen for our own voice")
+        return back("/videos/setup#new-presenter", "HeyGen is making our own voice (no fee to make it). It takes "
+                    "a minute; it is then chosen for new videos and shows first in the voice list.")
+    _refresh("new_presenter", lambda: video.make_presenter(description, data, voice=sound))
+    db.log("video", "Asked HeyGen for our own Indian presenter (" + ("from a photo" if data else "from a description")
+           + (" with our own voice" if sound else "") + ")")
+    return back("/videos/setup#new-presenter", "HeyGen is making the presenter (about $1.32 once)"
+                + (" and our own voice" if sound else "") + ". It takes a few minutes; it is then chosen for new "
+                "videos and shows first in the list.")
 
 
 @app.post("/videos/setup")

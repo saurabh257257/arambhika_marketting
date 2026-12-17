@@ -780,12 +780,16 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
     async with httpx.AsyncClient(timeout=30) as client:
         raw_looks = await _pages(client, "/v3/avatars/looks", {"limit": 50}, 100)
         raw_voices: list[dict] = []
+        own_voices: set[str] = set()
         for params, pages in (({"type": "private", "limit": 100}, 3),
                               ({"type": "public", "language": "en", "locale": "en-IN", "gender": "male", "limit": 50}, 4),
                               ({"type": "public", "language": "hi", "gender": "male", "limit": 50}, 4),
                               ({"type": "public", "language": "en", "gender": "male", "limit": 50}, 6)):
             try:
-                raw_voices += await _pages(client, "/v3/models/audio/voices", params, pages)
+                got = await _pages(client, "/v3/models/audio/voices", params, pages)
+                if params["type"] == "private":
+                    own_voices.update(str(x.get("voice_id")) for x in got)
+                raw_voices += got
             except RuntimeError as e:
                 log.warning("HeyGen voices %s: %s", params, e)
     seen: set[str] = set()
@@ -797,7 +801,8 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
         seen.add(vid)
         lang = " ".join(filter(None, [x.get("language") or "", x.get("locale") or ""]))
         voices.append({"id": vid, "name": x.get("name") or vid, "language": lang, "gender": _gender(x.get("gender")),
-                       "preview": x.get("preview_audio_url") or "", "tags": [str(t) for t in (x.get("tags") or [])]})
+                       "preview": x.get("preview_audio_url") or "", "tags": [str(t) for t in (x.get("tags") or [])],
+                       "own": vid in own_voices})
     voice_names = {x["id"]: x["name"] for x in voices}
     avatars = []
     for x in raw_looks:
@@ -912,8 +917,8 @@ def shortlist(avatars: list[dict], voices: list[dict], avatar_id: str = "", voic
         picked.append(dict(a, guess=not a.get("own") and faces.verdict(a) is None))
         if len(picked) >= PICK_MAX:
             break
-    vo = [v for v in voices if _hinglish_voice(v)]
-    vo.sort(key=lambda v: (v["gender"] != "male", -v["fit"]))
+    vo = [v for v in voices if v.get("own") or _hinglish_voice(v)]
+    vo.sort(key=lambda v: (not v.get("own"), v["gender"] != "male", -v["fit"]))
     vo = vo[:PICK_MAX]
     for lst, all_, cur in ((picked, avatars, avatar_id), (vo, voices, voice_id)):
         if cur and not any(x["id"] == cur for x in lst):
@@ -934,8 +939,72 @@ NEW_PRESENTER_WAIT = 270   # the background job stops at 300 s; a slower one sti
 NEW_PRESENTER_POLL = 10
 
 
-async def make_presenter(description: str = "", photo: bytes | None = None, name: str = "Arambhika presenter") -> dict:
-    """Ask HeyGen for our own Indian presenter, wait until it is ready, choose it and return the new look."""
+# Our own voice: HeyGen "instant" clone from one recording (about a minute of clear speech is best; HeyGen uses at
+# most the first 3 minutes). No fee to make it (Dec 2026 API price list); its speech is part of each video's cost.
+NEW_VOICE_SECONDS = 120   # we send at most 2 minutes, as 24 kHz mono WAV (~6 MB, under HeyGen's 16 MB base64 cap)
+NEW_VOICE_WAIT = 120
+
+
+async def _voice_wav(audio: bytes) -> bytes:
+    """Any phone or computer recording (m4a, mp3, ogg, webm, wav, even a video) -> WAV HeyGen accepts."""
+    import tempfile
+    exe = adstyle.ffmpeg_exe()
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "voice_in"   # a file, not a pipe: phone m4a files keep their index at the end
+        src.write_bytes(audio)
+        proc = await asyncio.create_subprocess_exec(
+            exe, "-hide_banner", "-loglevel", "error", "-i", str(src), "-vn", "-t", str(NEW_VOICE_SECONDS),
+            "-ac", "1", "-ar", "24000", "-f", "wav", "pipe:1",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        out, err = await proc.communicate()
+    if proc.returncode != 0 or len(out) < 24000 * 2 * 5:   # under ~5 seconds of sound
+        raise RuntimeError("Could not read that voice recording (or it is shorter than 5 seconds): "
+                           + err.decode("utf-8", "replace")[-200:])
+    return out
+
+
+async def make_voice(audio: bytes, name: str = "Arambhika voice") -> dict:
+    """Clone our own voice on HeyGen from one recording, wait until it is ready, choose it and return it."""
+    wav = await _voice_wav(audio)
+    body = {"mode": "instant", "name": name[:90], "remove_background_noise": True,
+            "audio": [{"type": "base64", "media_type": "audio/wav", "data": base64.b64encode(wav).decode()}]}
+    async with httpx.AsyncClient(timeout=90) as client:
+        r = await client.post(f"{HEYGEN}/v3/models/audio/voices", json=body, headers=_heygen_headers())
+        if r.status_code >= 400:
+            raise RuntimeError(f"HeyGen said {r.status_code} to the voice: {_err_text(r)}")
+        item = r.json().get("data") or {}
+        vid = item.get("voice_id")
+        if not vid:
+            raise RuntimeError("HeyGen did not return the new voice")
+        waited = 0
+        while str(item.get("status") or "ACTIVE").upper() not in ("ACTIVE", "FAILED"):
+            if waited >= NEW_VOICE_WAIT:
+                raise RuntimeError("HeyGen is still making the voice; it shows in the list once ready")
+            await asyncio.sleep(NEW_PRESENTER_POLL)
+            waited += max(1, NEW_PRESENTER_POLL)
+            rr = await client.get(f"{HEYGEN}/v3/models/audio/voices/{vid}", headers=_heygen_headers())
+            if rr.status_code < 400:
+                item = rr.json().get("data") or item
+    if str(item.get("status") or "").upper() == "FAILED":
+        err = item.get("error") or {}
+        raise RuntimeError("HeyGen could not make the voice: "
+                           + ((err.get("message") if isinstance(err, dict) else str(err)) or "no reason given"))
+    db.set_setting("heygen_voice_id", vid)
+    text = f"Our own voice '{item.get('name') or name}' is ready and chosen for new videos."
+    db.log("video", text)
+    db.notify("info", text, "/videos/setup")
+    return {"id": vid, "name": item.get("name") or name}
+
+
+async def make_presenter(description: str = "", photo: bytes | None = None, name: str = "Arambhika presenter",
+                         voice: bytes | None = None) -> dict:
+    """Ask HeyGen for our own Indian presenter (and our own voice when a recording is given), wait until it is
+    ready, choose it and return the new look."""
+    if voice:
+        await make_voice(voice)
+        if not photo and not description:
+            await heygen_choices(force=True)
+            return {}
     if photo:
         from .studio import _as_jpeg
         jpg = await asyncio.to_thread(_as_jpeg, photo, 1600)
