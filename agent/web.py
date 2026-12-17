@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import (auth, brain, config, core, costs, db, faces, guard, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
+from . import (auth, brain, cardmaker, config, core, costs, db, faces, guard, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
                youtube, ytmeta, zoho)
 
 log = logging.getLogger("agent")
@@ -1048,6 +1048,47 @@ async def video_nonai_create(title: str = Form(""), description: str = Form(""),
         return JSONResponse({"error": str(e)}, status_code=400)
     _spawn(nonai.make(vid))
     return {"go": f"/videos/library?msg=Making+the+video.+It+takes+1+to+3+minutes.#v{vid}"}
+
+
+# ----- Videos > Product image: a product card picture (Pillow on the server, no AI, no cost) -----
+
+@app.get("/images/card", response_class=HTMLResponse)
+async def card_page(request: Request, pid: str = ""):
+    products = cardmaker.products()
+    return render(request, "card_maker.html", products=products, categories=studio.categories(products),
+                  formats=cardmaker.FORMATS, frames=cardmaker.FRAMES, pid=pid,
+                  title_max=cardmaker.TITLE_MAX, sub_max=cardmaker.SUB_MAX)
+
+
+async def _card_png(pid: str, title: str, details: str, fmt: str, frame: str, photo: UploadFile | None) -> bytes:
+    data = await photo.read(library.MAX_BYTES + 1) if photo is not None and photo.filename else b""
+    if len(data) > library.MAX_BYTES:
+        data = b""
+    if not data and pid:
+        data = await cardmaker.product_photo(pid) or b""
+    return await asyncio.to_thread(cardmaker.render, title, details, data or None, fmt, frame)
+
+
+@app.post("/images/card/render")
+async def card_render(pid: str = Form(""), title: str = Form(""), details: str = Form(""), fmt: str = Form("portrait"),
+                      frame: str = Form("teal"), photo: UploadFile | None = File(None)):
+    png = await _card_png(pid, title, details, fmt, frame, photo)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/images/card/save")
+async def card_save(pid: str = Form(""), title: str = Form(""), details: str = Form(""), fmt: str = Form("portrait"),
+                    frame: str = Form("teal"), photo: UploadFile | None = File(None)):
+    """Keep the card in the product's knowledge-base files, so the WhatsApp agent can send it and videos can use it."""
+    with db.connect() as c:
+        p = c.execute("SELECT id, name FROM products WHERE id=?", (pid,)).fetchone()
+    if not p:
+        return JSONResponse({"error": "Pick a product first, so the picture can be kept with it."}, status_code=400)
+    png = await _card_png(pid, title, details, fmt, frame, photo)
+    label = f"Product card ({cardmaker.FORMATS.get(fmt, cardmaker.FORMATS['portrait'])[0].split(' (')[0]})"
+    fid = library.add_file(pid, cardmaker.file_name(title or p["name"]), png, label)
+    db.log("kb", f"Product card saved to {p['name']}")
+    return {"ok": True, "file": f"/kb/files/{fid}", "product": f"/kb/products/{pid}#files"}
 
 
 @app.get("/videos/music/{key}")
