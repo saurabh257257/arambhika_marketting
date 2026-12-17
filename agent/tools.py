@@ -380,7 +380,8 @@ T_ASK = Tool("ask_saurabh",
                    "customer_words": {"type": "string", "description": "What the customer wrote"},
                    "why": {"type": "string", "description": "What is missing"}}, ["question"]),
              ask_saurabh)
-T_FILE = Tool("send_file", "Send a product photo or document (from the files listed on a product) after your reply.",
+T_FILE = Tool("send_file", "Send a product document or photo after your reply: pick the file whose title (label) "
+              "matches what the customer asked for (datasheet, test report, size chart...) from the product's files.",
               _obj({"file_id": {"type": "integer"}, "caption": {"type": "string"}}, ["file_id"]), send_file)
 T_PIC = Tool("send_product_picture", "Send the product's store picture (when has_store_picture is true) after your "
              "reply. The picture goes with the product name and its own page link as caption. picture: 1 = main "
