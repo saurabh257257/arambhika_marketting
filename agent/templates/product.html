@@ -9,6 +9,7 @@
       {% if p.stock is not none %} · stock {{ '%g' % p.stock }}{% endif %}</p>
     {% if p.description %}<p class="muted">{{ p.description }}</p>{% endif %}
     {% if p.url %}<p><a href="{{ settings.store_product_url.rstrip('/') }}/{{ p.url }}" target="_blank" rel="noopener">Open on arambhika.com</a></p>{% endif %}
+    <p><a class="button small" href="/images/card?pid={{ p.id|urlencode }}">Make product image</a></p>
     <p class="muted small">Name, price, stock and picture come from Zoho and update by themselves.</p>
   </div>
 </section>
