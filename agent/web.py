@@ -1125,8 +1125,9 @@ async def video_progress(vid: int):
 
 
 @app.get("/videos/library", response_class=HTMLResponse)
-async def video_library(request: Request):
-    return render(request, "video_library.html", lib=studio.library_rows(), status_words=VIDEO_STATUS)
+async def video_library(request: Request, kind: str = ""):
+    return render(request, "video_library.html", lib=studio.library_rows(kind), status_words=VIDEO_STATUS,
+                  kind_of=studio.video_kind)
 
 
 @app.get("/videos/{vid}/file.mp4")

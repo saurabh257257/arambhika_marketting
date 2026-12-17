@@ -7,28 +7,32 @@
 <link rel="stylesheet" href="/static/style.css?v={{ version }}">
 <link rel="stylesheet" href="/static/simple.css?v={{ version }}">
 <link rel="stylesheet" href="/static/pro.css?v={{ version }}">
+<link rel="stylesheet" href="/static/colors.css?v={{ version }}">
 </head>
-<body>
 {% set path = request.url.path %}
 {% set section = 'chats' if path.startswith(('/chats','/approvals','/leads','/questions'))
-   else 'youtube' if path.startswith(('/youtube','/videos','/images'))
+   else 'images' if path.startswith('/images')
+   else 'youtube' if path.startswith(('/youtube','/videos'))
    else 'kb' if path.startswith(('/kb','/products'))
    else 'costs' if path.startswith('/costs')
    else 'more' %}
 {% set subnav = {
   'chats': [('/chats','All chats'), ('/questions','Questions'), ('/approvals','Waiting for you'), ('/leads','Leads')],
-  'youtube': [('/videos/create','AI Video'), ('/videos/nonai','Non-AI Video'), ('/images/card','Product image'), ('/videos/library','Library'), ('/videos/schedule','Schedule'), ('/youtube/comments','Comments'), ('/videos/setup','Presenter')],
+  'youtube': [('/videos/create','AI Video'), ('/videos/nonai','Non-AI Video'), ('/videos/library','Library'), ('/videos/schedule','Schedule'), ('/youtube/comments','Comments'), ('/videos/setup','Presenter')],
   'kb': [('/kb','Details'), ('/kb/products','Products')],
+  'images': [],
   'costs': [],
   'more': [('/alerts','Alerts'), ('/settings','Settings'), ('/keys','Keys'), ('/activity','Activity log')],
 }[section] %}
+<body class="sec-{{ section }}">
 <header class="top">
-  <a class="brand" href="/chats">Arambhika</a>
+  <a class="brand" href="/chats"><img src="/static/brand/logo-small.png" alt="Arambhika" width="108" height="30"></a>
   <nav class="main-nav">
-    <a href="/chats" class="{{ 'on' if section == 'chats' }}">Chats{% if pending %} <b class="pill" id="pending-pill">{{ pending }}</b>{% endif %}</a>
-    <a href="/videos/create" class="{{ 'on' if section == 'youtube' }}">Videos</a>
-    <a href="/kb" class="{{ 'on' if section == 'kb' }}">Knowledge<span class="wide"> base</span></a>
-    <a href="/costs" class="{{ 'on' if section == 'costs' }}">Costs</a>
+    <a href="/chats" class="n-chats {{ 'on' if section == 'chats' }}">Chats{% if pending %} <b class="pill" id="pending-pill">{{ pending }}</b>{% endif %}</a>
+    <a href="/videos/create" class="n-youtube {{ 'on' if section == 'youtube' }}">Videos</a>
+    <a href="/images/card" class="n-images {{ 'on' if section == 'images' }}">Product<span class="wide"> image</span></a>
+    <a href="/kb" class="n-kb {{ 'on' if section == 'kb' }}">Knowledge<span class="wide"> base</span></a>
+    <a href="/costs" class="n-costs {{ 'on' if section == 'costs' }}">Costs</a>
   </nav>
   <a class="icon {{ 'on' if path == '/alerts' }}" href="/alerts" title="Alerts">🔔<b class="pill" id="bell-count" {% if not unseen %}hidden{% endif %}>{{ unseen }}</b></a>
   <a class="icon {{ 'on' if section == 'more' and path != '/alerts' }}" href="/settings" title="Settings and keys">⚙️</a>

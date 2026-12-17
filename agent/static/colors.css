@@ -1,0 +1,84 @@
+/* Colourful look. Loaded last, so it wins over pro.css.
+   Brand blue comes from the logo's lightning bolt; each menu section has its own colour. */
+:root{--brand:#1d7ed2;--brand2:#e8f2fc;--accent:#1d7ed2;--accent-soft:#e8f2fc;--accent-dark:#155fa0;
+  --c-chats:#16a34a;--c-videos:#7c3aed;--c-images:#ea580c;--c-kb:#1d7ed2;--c-costs:#0d9488;--c-more:#475569;
+  --bg:#f4f6fb}
+body.sec-chats{--accent:#16a34a;--accent-soft:#e8f7ee;--accent-dark:#11803a}
+body.sec-youtube{--accent:#7c3aed;--accent-soft:#f1ebfe;--accent-dark:#6227c9}
+body.sec-images{--accent:#ea580c;--accent-soft:#fdefe6;--accent-dark:#c2470a}
+body.sec-kb{--accent:#1d7ed2;--accent-soft:#e8f2fc;--accent-dark:#155fa0}
+body.sec-costs{--accent:#0d9488;--accent-soft:#e3f5f3;--accent-dark:#0a756b}
+body.sec-more{--accent:#475569;--accent-soft:#eef1f5;--accent-dark:#334155}
+
+body{background:linear-gradient(180deg,var(--accent-soft) 0,var(--bg) 260px) no-repeat,var(--bg)}
+a{color:var(--accent-dark)}
+
+/* Top bar: logo, coloured tabs, rainbow strip under it */
+.top{border-bottom:0;box-shadow:0 1px 3px rgba(16,24,40,.08)}
+.top::after{content:"";position:absolute;left:0;right:0;bottom:-3px;height:3px;
+  background:linear-gradient(90deg,var(--c-chats),var(--c-videos),var(--c-images),var(--c-kb),var(--c-costs))}
+.brand{display:flex;align-items:center}.brand img{height:26px;width:auto;display:block}
+.top .main-nav a{--t:var(--c-more);display:inline-flex;align-items:center;gap:6px}
+.top .main-nav a::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--t);flex:0 0 auto}
+.top .main-nav a.n-chats{--t:var(--c-chats)}.top .main-nav a.n-youtube{--t:var(--c-videos)}
+.top .main-nav a.n-images{--t:var(--c-images)}.top .main-nav a.n-kb{--t:var(--c-kb)}.top .main-nav a.n-costs{--t:var(--c-costs)}
+.top .main-nav a:hover{background:color-mix(in srgb,var(--t) 10%,#fff);color:var(--t)}
+.top .main-nav a.on{background:var(--t);color:#fff}
+.top .main-nav a.on::before{background:#fff}
+.top .main-nav a.on .pill{background:#fff;color:var(--danger)}
+.icon.on{background:var(--accent-soft)}
+
+/* Sub menu: pills in the section colour */
+.sub-nav{padding-top:16px}
+.sub-nav a:hover{background:#fff;color:var(--accent-dark)}
+.sub-nav a.on{background:var(--accent);border-color:var(--accent);color:#fff;box-shadow:0 2px 6px color-mix(in srgb,var(--accent) 30%,transparent)}
+
+h1{color:var(--accent-dark)}
+.card{border-top:3px solid var(--accent)}
+.card .card{border-top-width:1px;border-top-color:var(--line)}
+.banner{background:var(--accent-soft);color:var(--accent-dark);font-weight:500}
+
+/* Buttons */
+button.primary,a.button.primary{background:linear-gradient(135deg,var(--accent),var(--accent-dark));border-color:var(--accent-dark);color:#fff}
+button.primary:hover{filter:brightness(1.08);background:linear-gradient(135deg,var(--accent),var(--accent-dark))}
+button:not(.primary):not(.danger):not(.link):hover{border-color:var(--accent);color:var(--accent-dark)}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+.big-add{border-color:var(--accent);color:var(--accent-dark);background:var(--accent-soft)}
+.pick-card:has(input:checked),.voice-row:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+
+/* Status tags and badges */
+.tag{background:#e8eefb;color:#2f4b8a}
+.tag.ok{background:#dcfce7;color:#166534}
+.tag.warn,.tag.approval{background:#fef3c7;color:#92400e}
+.score{background:var(--accent)}
+.notes .info .tag{background:#e0f2fe;color:#075985}
+.badge.ai{background:#f1ebfe;color:#6227c9;font-weight:600}
+.badge.nonai{background:#fdefe6;color:#c2470a;font-weight:600}
+
+/* Cards with colour */
+.pcard .price{color:var(--accent-dark)}
+.stats div{border-top:3px solid var(--accent)}
+.stats div:nth-child(5n+1){border-top-color:var(--c-chats)}.stats div:nth-child(5n+2){border-top-color:var(--c-videos)}
+.stats div:nth-child(5n+3){border-top-color:var(--c-images)}.stats div:nth-child(5n+4){border-top-color:var(--c-kb)}
+.stats div:nth-child(5n){border-top-color:var(--c-costs)}
+.vcard{border-top:3px solid var(--c-videos)}.vcard[data-kind=nonai]{border-top-color:var(--c-images)}
+.msg.out{background:#dcf8e6;border-color:#bfeccf}
+th{background:var(--accent-soft);color:var(--accent-dark)}
+
+/* Library filter chips */
+.filters{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 12px}
+.filters a{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:16px;border:1px solid var(--line);background:#fff;
+  color:#374151;text-decoration:none;font-size:12.5px;font-weight:500}
+.filters a b{font-size:11px;background:#f3f4f6;border-radius:9px;padding:0 6px}
+.filters a.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.filters a.on b{background:rgba(255,255,255,.25);color:#fff}
+.filters a[data-kind=ai].on{background:var(--c-videos);border-color:var(--c-videos)}
+.filters a[data-kind=nonai].on{background:var(--c-images);border-color:var(--c-images)}
+
+@media (max-width:600px){
+  .brand{display:none}
+  .top .main-nav{gap:2px}
+  .top .main-nav a{padding:6px 8px;gap:0}
+  .top .main-nav a::before{display:none}
+}
+@media (max-width:440px){.top{padding:0 6px;gap:4px}.top .main-nav a{padding:6px 6px;font-size:13px}.icon{padding:6px 3px;font-size:15px}}

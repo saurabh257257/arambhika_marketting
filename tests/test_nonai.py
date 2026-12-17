@@ -155,3 +155,23 @@ def test_failed_picture_video_can_be_tried_again_and_restart_resumes(monkeypatch
         client.post(f"/videos/{vid}/retry")
         assert client.get(f"/videos/{vid}/progress").json()["status"] == "making"
     assert started == [vid]
+
+
+def test_library_filter_ai_and_non_ai_videos():
+    from agent import web
+    _setup()
+    with db.connect() as c:
+        for name, source in [("Picture one", "slides"), ("Presenter one", "custom"), ("Daily one", "")]:
+            c.execute("INSERT INTO videos(day,product_name,status,source,slides,video_url,created_at,updated_at) "
+                      "VALUES('d',?,'ready',?,'[]','https://x/v.mp4',?,?)", (name, source, db.iso(), db.iso()))
+    rows = studio.library_rows()
+    assert rows["counts"] == {"": 3, "ai": 2, "nonai": 1}
+    assert [v["product_name"] for v in studio.library_rows("nonai")["done"]] == ["Picture one"]
+    assert {v["product_name"] for v in studio.library_rows("ai")["done"]} == {"Presenter one", "Daily one"}
+    assert len(studio.library_rows("bogus")["done"]) == 3
+    with TestClient(web.app, base_url="https://testserver") as client:
+        client.post("/login", data={"password": "abcdefghij"})
+        page = client.get("/videos/library?kind=nonai").text
+        assert "Picture one" in page and "Presenter one" not in page and 'href="/videos/library?kind=ai"' in page
+        page = client.get("/videos/library").text
+        assert "Picture one" in page and "Presenter one" in page and "Non-AI video" in page
