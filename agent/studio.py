@@ -318,7 +318,15 @@ def categories(products: list[dict]) -> list[str]:
 
 # ---------- Library ----------
 
-def library_rows() -> dict[str, list]:
+KINDS = {"ai": "AI video", "nonai": "Non-AI video"}
+
+
+def video_kind(v) -> str:
+    """'nonai' for picture Shorts made on our server, 'ai' for HeyGen presenter videos (custom or daily)."""
+    return "nonai" if (v["source"] or "") == "slides" else "ai"
+
+
+def library_rows(kind: str = "") -> dict:
     with db.connect() as c:
         making = c.execute("SELECT * FROM videos WHERE status IN ('making','rendering','uploading') OR "
                            "(status='ready' AND ad_status='making') ORDER BY id DESC").fetchall()
@@ -329,7 +337,13 @@ def library_rows() -> dict[str, list]:
     by_video: dict[int, list] = {}
     for p in posts:
         by_video.setdefault(p["video_id"], []).append(p)
-    return {"making": making, "done": done, "posts": by_video}
+    counts = {"": len(done), "ai": 0, "nonai": 0}
+    for v in done:
+        counts[video_kind(v)] += 1
+    if kind in KINDS:
+        making = [v for v in making if video_kind(v) == kind]
+        done = [v for v in done if video_kind(v) == kind]
+    return {"making": making, "done": done, "posts": by_video, "counts": counts, "kind": kind if kind in KINDS else ""}
 
 
 # ---------- Schedule ----------

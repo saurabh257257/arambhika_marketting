@@ -55,7 +55,9 @@ def test_page_lists_knowledge_base_products():
     r = _client().get("/images/card?pid=p1")
     assert r.status_code == 200
     assert "Nickel Strip Plated 2P(32650)" in r.text and "46.5x0.15 mm &amp; CD 34.5" in r.text
-    assert 'href="/images/card"' in r.text   # the tab in the menu
+    assert 'href="/images/card" class="n-images on"' in r.text   # its own tab in the main menu, after Videos
+    assert r.text.index('class="n-youtube') < r.text.index('class="n-images')
+    assert "sub-nav" not in r.text
 
 
 def test_render_and_save_with_own_photo():

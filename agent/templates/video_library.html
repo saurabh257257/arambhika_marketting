@@ -1,5 +1,8 @@
 {% extends "base.html" %}{% block title %}Library · Arambhika{% endblock %}{% block body %}
 <div class="row between"><h1>Library</h1><span class="row"><a href="/videos/create"><button class="primary small">AI Video</button></a> <a href="/videos/nonai"><button class="primary small">Non-AI Video</button></a></span></div>
+<nav class="filters">{% for k, label in [('', 'All'), ('ai', 'AI video'), ('nonai', 'Non-AI video')] %}
+  <a href="/videos/library{{ '?kind=' ~ k if k }}" data-kind="{{ k or 'all' }}" class="{{ 'on' if lib.kind == k }}">{{ label }} <b>{{ lib.counts[k] }}</b></a>{% endfor %}
+</nav>
 
 {% if lib.making %}<section class="card"><h2>Being made</h2>
   <ul class="steps">{% for v in lib.making %}<li id="v{{ v.id }}"><b>{{ v.product_name or v.title }}</b>
@@ -13,7 +16,7 @@
     for (const el of els) {
       try {
         const d = await (await fetch("/videos/" + el.dataset.progress + "/progress")).json();
-        if (d.status !== "making") { if (location.search) location.replace(location.pathname + "#v" + el.dataset.progress); else location.reload(); return; }
+        if (d.status !== "making") { if (location.search) { const k = new URLSearchParams(location.search).get("kind"); location.replace(location.pathname + (k ? "?kind=" + k : "") + "#v" + el.dataset.progress); } else location.reload(); return; }
         el.textContent = "· " + (d.waiting ? "Waiting for " + d.waiting + " video(s) before it" : "Making the picture video: " + d.percent + "%");
       } catch (e) {}
     }
@@ -26,10 +29,11 @@
 
 <section class="vgrid">
 {% for v in lib.done %}{% set posts = lib.posts.get(v.id, []) %}
-  <div class="vcard" id="v{{ v.id }}">
+  {% set k = kind_of(v) %}<div class="vcard" id="v{{ v.id }}" data-kind="{{ k }}">
     {% if v.status == 'failed' and not v.video_url %}<div class="ph"><span><b>Could not make it</b><br>{{ (v.error or '')[:240] }}</span></div>
     {% else %}<video src="/videos/{{ v.id }}/file.mp4" poster="/videos/{{ v.id }}/poster.jpg" controls playsinline preload="none"></video>{% endif %}
     <div class="t">{{ v.product_name or v.title }}</div>
+    <div><span class="badge {{ k }}">{{ 'AI video' if k == 'ai' else 'Non-AI video' }}</span></div>
     <div class="muted small">{{ v.day }}{% if v.price %} · {{ v.price }}{% endif %}{% if v.status == 'published' and v.youtube_id %} · <a href="https://youtube.com/shorts/{{ v.youtube_id }}" target="_blank" rel="noopener">On YouTube</a>{% endif %}</div>
     {% if posts %}<div>{% for p in posts %}<span class="badge {{ 'yt' if p.platform == 'youtube' else 'ig' }}">{{ 'YouTube' if p.platform == 'youtube' else 'Instagram' }} {{ p.post_at|local }}{% if p.status != 'scheduled' %} · {{ p.status }}{% endif %}</span>{% endfor %}</div>{% endif %}
     {% if v.error and v.status != 'failed' %}<div class="muted small">{{ v.error[:200] }}</div>{% endif %}
@@ -52,7 +56,7 @@
       <details><summary class="small">Script</summary><p class="small">{{ v.script }}</p></details></details>{% endif %}
   </div>
 {% else %}
-  <p class="muted">No videos yet. <a href="/videos/create">Create one</a>.</p>
+  <p class="muted">{% if lib.kind %}No {{ 'AI' if lib.kind == 'ai' else 'non-AI' }} videos yet. <a href="/videos/library">Show all</a>.{% else %}No videos yet. <a href="/videos/create">Create one</a>.{% endif %}</p>
 {% endfor %}
 </section>
 {% endblock %}
