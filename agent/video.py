@@ -954,7 +954,7 @@ async def make_presenter(description: str = "", photo: bytes | None = None, name
         if not look:
             raise RuntimeError("HeyGen did not return the new presenter")
         waited = 0
-        while (item.get("status") or "completed") not in ("completed", "failed"):
+        while (item.get("status") or "completed") not in ("completed", "failed", "pending_consent"):
             if waited >= NEW_PRESENTER_WAIT:
                 raise RuntimeError("HeyGen is still making the presenter; it shows in the list once ready")
             await asyncio.sleep(NEW_PRESENTER_POLL)
@@ -962,6 +962,9 @@ async def make_presenter(description: str = "", photo: bytes | None = None, name
             rr = await client.get(f"{HEYGEN}/v3/avatars/looks/{look}", headers=_heygen_headers())
             if rr.status_code < 400:
                 item = rr.json().get("data") or item
+    if item.get("status") == "pending_consent":
+        raise RuntimeError("HeyGen wants consent from the person before this presenter can talk; open HeyGen > Avatars "
+                           "to finish it, then it shows in the list")
     if item.get("status") == "failed":
         err = item.get("error") or {}
         raise RuntimeError((err.get("message") if isinstance(err, dict) else str(err)) or "HeyGen could not make the presenter")
