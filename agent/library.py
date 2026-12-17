@@ -69,7 +69,7 @@ def zoho_image_url(p: Any) -> str:
 
 
 def zoho_image_urls(p: Any) -> list[str]:
-    """Every picture of a product, main one first (filled by zoho.sync_products)."""
+    """Every picture of a product, main one first (filled by website.sync_products)."""
     import json
     try:
         imgs = json.loads(_get(p, "images") or "[]")

@@ -1,9 +1,9 @@
 {% extends "base.html" %}{% block title %}Products · Arambhika{% endblock %}{% block body %}
 <div class="row between"><h1>Products <span>{{ total }}</span></h1>
-<form method="post" action="/products/sync"><button class="small">Update from Zoho</button></form></div>
+<form method="post" action="/products/sync"><button class="small">↻ Refresh from website</button></form></div>
 <p class="muted">Tap a product to add notes, pictures or datasheets the agent can share with customers.</p>
 {% if left_out %}<p class="muted small">Not used by the agent (left out on purpose): {{ left_out }}.</p>{% endif %}
-{% if no_page %}<details class="muted small"><summary>Products with no page on arambhika.com (the agent sends no link for these)</summary>{{ no_page }}</details>{% endif %}
+<p class="muted small">Products, details, prices, links and photos come from arambhika.com and refresh by themselves every day{% if last_sync %} (last: {{ last_sync.replace('T', ' ') }}){% endif %}.</p>
 <form class="row" method="get">
   <input name="q" value="{{ q }}" placeholder="Search products">
   {% if cats %}<select name="cat" onchange="this.form.submit()"><option value="">All types</option>
