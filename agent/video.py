@@ -1,6 +1,8 @@
 """Daily product Shorts: Claude script -> approval -> HeyGen render -> approval -> YouTube."""
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 import logging
 import random
@@ -12,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from . import adstyle, brain, config, db, youtube
+from . import adstyle, brain, config, db, faces, youtube
 
 log = logging.getLogger("agent.video")
 HEYGEN = "https://api.heygen.com"
@@ -803,6 +805,8 @@ async def heygen_choices(force: bool = False) -> tuple[list[dict], list[dict]]:
             continue
         engines = [str(e) for e in (x.get("supported_api_engines") or [])]
         av = {"id": x["id"], "name": x.get("name") or x["id"], "gender": _gender(x.get("gender")),
+              "group": x.get("group_id") or "", "own": x.get("avatar_type") in ("photo_avatar", "digital_twin")
+              or bool(x.get("status")),
               "image": x.get("preview_image_url") or "", "video": x.get("preview_video_url") or "",
               "premium": bool(engines) and "avatar_iii" not in engines and "avatar_iv" not in engines,
               "best_engine": next((e for e in ENGINE_ORDER if e in engines), ""),
@@ -870,8 +874,17 @@ def choices_age() -> float | None:
 PICK_MAX = 10
 
 
-def _indian(a: dict) -> bool:
+PER_PERSON = 2   # looks of one person in the picker, so ten cards are not one man in ten jackets
+
+
+def _name_hint(a: dict) -> bool:
     return _has(" ".join([a["name"], " ".join(a.get("tags") or []), a.get("voice_name") or ""]), INDIAN_HINTS)
+
+
+def _indian(a: dict) -> bool:
+    """Indian-looking: Claude's answer on the photo once checked (faces.py), until then the name."""
+    v = faces.verdict(a)
+    return _name_hint(a) if v is None else v
 
 
 def _hinglish_voice(v: dict) -> bool:
@@ -881,17 +894,24 @@ def _hinglish_voice(v: dict) -> bool:
 
 
 def shortlist(avatars: list[dict], voices: list[dict], avatar_id: str = "", voice_id: str = "") -> tuple[list, list]:
-    """Saurabh's picker: at most 10 cheapest (Avatar III) presenters that look Indian, and at most 10 voices that
-    suit Hindi + English. Indian-looking is a guess from names; if fewer than 10, cheap men fill up the list and
-    are marked 'check photo'. The current choice is always shown first."""
-    ranked = sorted(avatars, key=lambda x: (x.get("cost_rank", 0), not _indian(x), x["gender"] != "male", -x["fit"]))
-    pool = [a for a in ranked if _indian(a) or a["gender"] == "male"]
+    """Saurabh's picker: at most 10 Indian-looking presenters, cheapest first (each card shows its cost), and at
+    most 10 voices that suit Hindi + English. Indian-looking comes from Claude checking each photo (faces.py);
+    until a photo is checked, an Indian name counts and the card says 'check photo'. Non-Indian presenters are
+    never used to fill the list. The current choice is always shown first."""
+    ranked = sorted(avatars, key=lambda x: (not x.get("own"), x.get("cost_rank", 0), x["gender"] != "male", -x["fit"],
+                                            x["name"].lower()))
     picked: list[dict] = []
-    for rank in sorted({a.get("cost_rank", 0) for a in pool}):
-        if len(picked) >= 3:   # only the cheapest price level; the next one only if there are under 3 choices
+    per: dict[str, int] = {}
+    for a in ranked:
+        if a["gender"] == "female" or not (a.get("own") or _indian(a)):
+            continue
+        key = faces.person(a)
+        if per.get(key, 0) >= PER_PERSON:
+            continue
+        per[key] = per.get(key, 0) + 1
+        picked.append(dict(a, guess=not a.get("own") and faces.verdict(a) is None))
+        if len(picked) >= PICK_MAX:
             break
-        picked += [dict(a, guess=not _indian(a)) for a in pool if a.get("cost_rank", 0) == rank]
-    picked = picked[:PICK_MAX]
     vo = [v for v in voices if _hinglish_voice(v)]
     vo.sort(key=lambda v: (v["gender"] != "male", -v["fit"]))
     vo = vo[:PICK_MAX]
@@ -901,6 +921,59 @@ def shortlist(avatars: list[dict], voices: list[dict], avatar_id: str = "", voic
             if now:
                 lst.insert(0, dict(now, guess=False, current=True))
     return picked, vo
+
+
+# Our own presenter: HeyGen makes a new person from a description (type "prompt") or from a photo of someone who
+# agreed (type "photo"). HeyGen API price, Dec 2026: US$1.32 once to make a photo avatar; it then talks with
+# Avatar III at US$0.99 a minute (about US$0.50 per 30 second Short) where HeyGen allows it.
+NEW_PRESENTER_PROMPT = (
+    "A friendly Indian man in his early thirties, a confident B2B sales person, short neat black hair, clean "
+    "shaven or short trimmed beard, light blue formal shirt, standing facing the camera, upper body, plain soft "
+    "light grey background, natural light, realistic photo.")
+NEW_PRESENTER_WAIT = 270   # the background job stops at 300 s; a slower one still shows up later
+NEW_PRESENTER_POLL = 10
+
+
+async def make_presenter(description: str = "", photo: bytes | None = None, name: str = "Arambhika presenter") -> dict:
+    """Ask HeyGen for our own Indian presenter, wait until it is ready, choose it and return the new look."""
+    if photo:
+        from .studio import _as_jpeg
+        jpg = await asyncio.to_thread(_as_jpeg, photo, 1600)
+        body: dict[str, Any] = {"type": "photo", "name": name[:90],
+                                "file": {"type": "base64", "media_type": "image/jpeg",
+                                         "data": base64.b64encode(jpg).decode()}}
+    else:
+        body = {"type": "prompt", "name": name[:90], "aspect_ratio": "9:16",
+                "prompt": (description.strip() or NEW_PRESENTER_PROMPT)[:1000]}
+    async with httpx.AsyncClient(timeout=60) as client:
+        r = await client.post(f"{HEYGEN}/v3/avatars", json=body, headers=_heygen_headers())
+        if r.status_code >= 400:
+            raise RuntimeError(f"HeyGen said {r.status_code}: {_err_text(r)}")
+        item = (r.json().get("data") or {}).get("avatar_item") or {}
+        look = item.get("id")
+        if not look:
+            raise RuntimeError("HeyGen did not return the new presenter")
+        waited = 0
+        while (item.get("status") or "completed") not in ("completed", "failed"):
+            if waited >= NEW_PRESENTER_WAIT:
+                raise RuntimeError("HeyGen is still making the presenter; it shows in the list once ready")
+            await asyncio.sleep(NEW_PRESENTER_POLL)
+            waited += max(1, NEW_PRESENTER_POLL)
+            rr = await client.get(f"{HEYGEN}/v3/avatars/looks/{look}", headers=_heygen_headers())
+            if rr.status_code < 400:
+                item = rr.json().get("data") or item
+    if item.get("status") == "failed":
+        err = item.get("error") or {}
+        raise RuntimeError((err.get("message") if isinstance(err, dict) else str(err)) or "HeyGen could not make the presenter")
+    new = {"id": look, "name": item.get("name") or name, "group": item.get("group_id") or ""}
+    faces.mark(new, True)
+    db.set_setting("heygen_avatar_id", look)
+    engines = ", ".join(ENGINE_NAMES.get(e, e) for e in ENGINE_ORDER if e in (item.get("supported_api_engines") or []))
+    text = f"New presenter '{new['name']}' is ready and chosen for new videos" + (f" (works with {engines})." if engines else ".")
+    db.log("video", text)
+    db.notify("info", text, "/videos/setup")
+    await heygen_choices(force=True)
+    return new
 
 
 async def daily_tick() -> None:

@@ -46,14 +46,14 @@
     <span class="muted small">(HeyGen makes him holding it; uses a little extra HeyGen credit. If HeyGen can't, the product is shown beside him.)</span></label>
 
   <div>
-    <label>Presenter <span class="muted small">(Indian-looking, cheapest first; ones marked "check photo" are a guess from the name)</span></label>
+    <label>Presenter <span class="muted small">(Indian-looking, cheapest first; Claude checked each photo, "check photo" means not checked yet)</span></label>
     {% if presenters %}<div class="avatars">
       {% for a in presenters %}<label class="av">
         <input type="radio" name="avatar_id" value="{{ a.id }}" {{ 'checked' if a.id == current_avatar or (not current_avatar and loop.first) }}>
         {% if a.image %}<img src="/thumb/avatar/{{ a.id|urlencode }}" alt="" loading="lazy">{% else %}<span class="noimg"></span>{% endif %}
         <span>{{ a.name }}{% if a.guess %}<small class="tag">check photo</small>{% endif %}{% if a.cost %}<small>{{ a.cost }} per Short</small>{% endif %}</span></label>{% endfor %}
     </div>
-    {% else %}<p class="small muted">{% if presenter.name %}Using <b>{{ presenter.name }}</b>. {% endif %}The presenter list loads from HeyGen; refresh in a minute, or pick on <a href="/videos/setup">Presenter</a>.</p>{% endif %}
+    {% else %}<p class="small muted">{% if presenter.name %}Using <b>{{ presenter.name }}</b>. {% endif %}No Indian-looking presenter in the list yet (photos are still being checked, or HeyGen has none). Refresh in a few minutes, or make our own on <a href="/videos/setup#new-presenter">Presenter</a>.</p>{% endif %}
   </div>
 
   <div class="row between">
