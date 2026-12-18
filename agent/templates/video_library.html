@@ -33,7 +33,7 @@
     {% if v.status == 'failed' and not v.video_url %}<div class="ph"><span><b>Could not make it</b><br>{{ (v.error or '')[:240] }}</span></div>
     {% else %}<video src="/videos/{{ v.id }}/file.mp4" poster="/videos/{{ v.id }}/poster.jpg" controls playsinline preload="none"></video>{% endif %}
     <div class="t">{{ v.product_name or v.title }}</div>
-    <div><span class="badge {{ k }}">{{ 'AI video' if k == 'ai' else 'Non-AI video' }}</span></div>
+    <div><span class="badge {{ k }}">{{ 'AI video' if k == 'ai' else 'Non-AI video' }}</span>{% if v.id in auto_waiting %} <span class="badge">Auto · waiting for your OK</span>{% endif %}</div>
     <div class="muted small">{{ v.day }}{% if v.price %} · {{ v.price }}{% endif %}{% if v.status == 'published' and v.youtube_id %} · <a href="https://youtube.com/shorts/{{ v.youtube_id }}" target="_blank" rel="noopener">On YouTube</a>{% endif %}</div>
     {% if posts %}<div>{% for p in posts %}<span class="badge {{ 'yt' if p.platform == 'youtube' else 'ig' }}">{{ 'YouTube' if p.platform == 'youtube' else 'Instagram' }} {{ p.post_at|local }}{% if p.status != 'scheduled' %} · {{ p.status }}{% endif %}</span>{% endfor %}</div>{% endif %}
     {% if v.error and v.status != 'failed' %}<div class="muted small">{{ v.error[:200] }}</div>{% endif %}
@@ -42,6 +42,7 @@
       {% if v.status == 'failed' and (v.source or '') in ['custom', 'slides'] and not v.video_url %}
         <form method="post" action="/videos/{{ v.id }}/retry"><button class="small primary">Try again</button></form>
       {% elif v.status in ['ready', 'published'] %}
+        {% if v.id in auto_waiting %}<form method="post" action="/videos/{{ v.id }}/approve"><button class="small primary" title="Auto video: posts on YouTube at this time">Approve · {{ auto_waiting[v.id] }}</button></form>{% endif %}
         <a href="/videos/schedule?v={{ v.id }}"><button class="small primary" type="button">Schedule</button></a>
         {% if v.status == 'ready' and v.ad_status != 'making' %}<form method="post" action="/videos/{{ v.id }}/publish"><input type="hidden" name="version" value="{{ 'ad' if v.ad_status == 'done' else 'plain' }}"><button class="small" onclick="return confirm('Post on YouTube now?')">Post on YouTube now</button></form>{% endif %}
       {% endif %}

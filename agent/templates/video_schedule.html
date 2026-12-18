@@ -28,7 +28,7 @@
       <option value="">Choose a video</option>
       {% for v in ready %}<option value="{{ v.id }}" {{ 'selected' if v.id == pick }}>{{ v.product_name or v.title }} · {{ v.day }}{% if v.status == 'published' %} (already on YouTube){% endif %}</option>{% endfor %}
     </select></label>
-  <label>Post time (India time) <input type="datetime-local" name="when" value="{{ default_when }}" required></label>
+  <label>Post time (IST) <input type="datetime-local" name="when" value="{{ default_when }}" required></label>
   <button class="primary">Schedule on {{ 'YouTube' if platform == 'youtube' else 'Instagram' }}</button>
 </form>
 {% endmacro %}

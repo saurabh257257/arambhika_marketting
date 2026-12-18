@@ -93,7 +93,7 @@ def test_non_ai_page_create_make_and_post(monkeypatch):
     from agent import web
     _setup()
 
-    async def picture(pid):
+    async def picture(pid, pic=0):
         return _jpg((90, 90, 90))
     monkeypatch.setattr(nonai, "_product_picture", picture)
     started, real_make = [], nonai.make

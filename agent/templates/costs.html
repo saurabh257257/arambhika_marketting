@@ -3,7 +3,7 @@
 {% macro rs(x) %}₹{{ '{:,.0f}'.format(x * inr) }}{% endmacro %}
 <section class="card">
   <h2>What the agent costs</h2>
-  <p class="muted small">India time. "This week" is the last 7 days, today included. "This month" is from the 1st until now ({{ s.month_days }} of {{ s.days_in_month }} days).</p>
+  <p class="muted small">India time (IST). "This week" is the last 7 days, today included. "This month" is from the 1st until now ({{ s.month_days }} of {{ s.days_in_month }} days).</p>
   <table class="costs">
     <thead><tr><th>Service</th><th class="num">Today</th><th class="num">This week</th><th class="num">This month</th><th class="how">How it is counted</th></tr></thead>
     <tbody>
@@ -35,7 +35,7 @@
 {% if videos %}
 <section class="card">
   <h2>Latest HeyGen videos</h2>
-  <table class="costs"><tbody>{% for v in videos %}<tr><td class="small">{{ v.ts[:10] }}</td><td>{{ v.item }}</td><td class="num">{{ usd(v.usd) }}</td></tr>{% endfor %}</tbody></table>
+  <table class="costs"><tbody>{% for v in videos %}<tr><td class="small">{{ v.ts|local_day }}</td><td>{{ v.item }}</td><td class="num">{{ usd(v.usd) }}</td></tr>{% endfor %}</tbody></table>
 </section>
 {% endif %}
 

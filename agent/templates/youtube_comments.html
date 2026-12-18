@@ -5,7 +5,7 @@
 {% if err %}<p class="error">{{ err }}</p>{% endif %}
 {% if comments and not can_reply %}<p class="error small">The YouTube sign-in can't post replies yet. Reconnect it on the <a href="/youtube">YouTube</a> page.</p>{% endif %}
 {% for c in comments %}<div class="card" id="c{{ c.id }}">
-  <div class="row between"><span><b>{{ c.author }}</b> <span class="muted small">{{ c.published[:10] }}{% if not current %} · on <a href="https://youtube.com/shorts/{{ c.video_id }}" target="_blank" rel="noopener">{{ titles.get(c.video_id, 'a video') }}</a>{% endif %}</span></span>
+  <div class="row between"><span><b>{{ c.author }}</b> <span class="muted small">{{ c.published|local_day }}{% if not current %} · on <a href="https://youtube.com/shorts/{{ c.video_id }}" target="_blank" rel="noopener">{{ titles.get(c.video_id, 'a video') }}</a>{% endif %}</span></span>
     {% if c.our_reply %}<span class="tag ok">Replied</span>{% endif %}</div>
   <p>{{ c.text }}</p>
   {% if c.our_reply %}<p class="muted small">Our reply: {{ c.our_reply }}</p>

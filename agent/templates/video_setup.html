@@ -13,7 +13,7 @@
     <b>{{ cur_vo.name if cur_vo else (settings.heygen_voice_id or 'none chosen') }}</b>.
     Every new video uses these until you change them.</p>
   <label>Make a video script every day <select name="video_daily"><option value="0">Off</option><option value="1" {{ 'selected' if settings.video_daily }}>On</option></select></label>
-  <label>At (India time) <input type="time" name="video_time" value="{{ settings.video_time }}"></label>
+  <label>At (IST) <input type="time" name="video_time" value="{{ settings.video_time }}"></label>
   <label>Mode <select name="video_mode"><option value="approval">Approval: script and video wait for you</option>
     <option value="auto" {{ 'selected' if settings.video_mode == 'auto' }}>Auto: make and post by itself</option></select></label>
   <label>Language <input name="video_language" value="{{ settings.video_language }}"></label>

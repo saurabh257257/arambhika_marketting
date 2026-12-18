@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import (auth, brain, cardmaker, config, core, costs, db, faces, guard, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
+from . import (auth, autovideo, brain, cardmaker, config, core, costs, db, faces, guard, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
                website, youtube, ytmeta, zoho)
 
 log = logging.getLogger("agent")
@@ -36,10 +36,22 @@ def _local(ts: str | None) -> str:
     except ValueError:
         return ts
     today = datetime.now(config.TZ).date()
-    return dt.strftime("%H:%M") if dt.date() == today else dt.strftime("%d %b %H:%M")
+    return (dt.strftime("%H:%M") if dt.date() == today else dt.strftime("%d %b %H:%M")) + " IST"
 
 
-templates.env.filters["local"] = _local
+def _local_day(ts: str | None) -> str:
+    """Date only, in India time (a UTC time near midnight belongs to the next Indian day)."""
+    if not ts:
+        return ""
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(config.TZ).strftime("%d %b %Y")
+    except ValueError:
+        return ts[:10]
+
+
+templates.env.filters["local"] = _local   # every time on the dashboard is shown in India time (IST)
+templates.env.filters["local_day"] = _local_day
+templates.env.globals["ist_now"] = lambda: datetime.now(config.TZ).strftime("%d %b %H:%M IST")
 templates.env.filters["fromjson"] = lambda s: json.loads(s or "{}")
 templates.env.filters["hashtags"] = lambda s: ytmeta.hashtag_line(json.loads(s or "[]"))
 
@@ -130,6 +142,7 @@ async def _video_loop() -> None:
         try:
             await video.daily_tick()
             await studio.run_due()
+            await autovideo.tick()
             await jobs.tick()
             if n % 360 == 0 and config.is_set("YOUTUBE_REFRESH_TOKEN"):
                 await video.refresh_stats()
@@ -172,6 +185,7 @@ async def lifespan(app: FastAPI):
     video.init()
     video.load_saved_choices()   # presenter lists from the last run, so pages show them at once
     studio.init()
+    autovideo.init()
     costs.init()
     studio.restart_cleanup()
     core.init()
@@ -720,7 +734,7 @@ async def products(request: Request, q: str = "", cat: str = ""):
         r["picture"] = library.thumb_url(r["id"], library.picture_url(r, x["files"]))
         r["n_files"], r["has_notes"] = len(x["files"]), bool(x["notes"])
     return render(request, "products.html", rows=rows, q=q, cat=cat, cats=cats, total=total,
-                  left_out=db.get_setting("kb_excluded_last") or "", last_sync=(db.get_setting("kb_last_sync") or "")[:16])
+                  left_out=db.get_setting("kb_excluded_last") or "", last_sync=_local(db.get_setting("kb_last_sync") or ""))
 
 
 @app.get("/kb/products/{pid}", response_class=HTMLResponse)
@@ -1128,7 +1142,67 @@ async def video_progress(vid: int):
 @app.get("/videos/library", response_class=HTMLResponse)
 async def video_library(request: Request, kind: str = ""):
     return render(request, "video_library.html", lib=studio.library_rows(kind), status_words=VIDEO_STATUS,
-                  kind_of=studio.video_kind)
+                  kind_of=studio.video_kind, auto_waiting=autovideo.waiting_ids())
+
+
+# ----- Videos > Auto Non-AI (autovideo.py): planned daily picture Shorts, posted only after Approve -----
+
+@app.get("/videos/auto", response_class=HTMLResponse)
+async def video_auto_page(request: Request):
+    return render(request, "video_auto.html", auto=await asyncio.to_thread(autovideo.view),
+                  tracks=nonai.tracks())
+
+
+@app.post("/videos/auto/run")
+async def video_auto_run():
+    try:
+        vid = autovideo.run_now()
+    except ValueError as e:
+        return back("/videos/auto", str(e))
+    return back("/videos/auto#history", "Making the next planned video now (1 to 3 minutes). It lands in the Library "
+                                        "and waits for your Approve.")
+
+
+@app.post("/videos/auto/settings")
+async def video_auto_settings(on: str = Form(""), slots: str = Form(""), kinds: list[str] = Form([]),
+                              make_time: str = Form("07:00"), cooldown: int = Form(5), max_waiting: int = Form(8)):
+    try:
+        autovideo.save_settings(bool(on), slots, kinds, make_time, cooldown, max_waiting)
+    except ValueError as e:
+        return back("/videos/auto#settings", str(e))
+    return back("/videos/auto", "Saved. The plan below follows the new settings.")
+
+
+@app.post("/videos/auto/{pid}/skip")
+async def video_auto_skip(pid: int):
+    autovideo.skip(pid)
+    return back("/videos/auto", "Skipped. Another video was planned in its place.")
+
+
+@app.post("/videos/auto/{pid}/replan")
+async def video_auto_replan(pid: int):
+    try:
+        autovideo.replan(pid)
+    except ValueError as e:
+        return back("/videos/auto", str(e))
+    return back(f"/videos/auto#p{pid}", "Other products chosen for this video")
+
+
+@app.post("/videos/auto/approve-all")
+async def video_auto_approve_all():
+    n = autovideo.approve_all()
+    return back("/videos/auto#history", f"Approved {n} video(s). They post on YouTube at their times (IST)."
+                if n else "Nothing is waiting for your OK")
+
+
+@app.post("/videos/{vid}/approve")
+async def video_approve(vid: int, back_to: str = Form("/videos/library")):
+    try:
+        at = autovideo.approve(vid)
+    except ValueError as e:
+        return back(back_to, str(e))
+    return back(back_to if back_to.startswith("/videos/") else "/videos/library",
+                f"Approved. Posts on YouTube {at.astimezone(config.TZ):%d %b %H:%M} IST.")
 
 
 @app.get("/videos/{vid}/file.mp4")

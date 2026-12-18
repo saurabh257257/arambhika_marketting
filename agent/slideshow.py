@@ -4,7 +4,7 @@ ffmpeg encodes them: no Claude, no HeyGen, no cost.
 
 It runs as its own low-priority process so the dashboard and WhatsApp replies stay quick on the 1 CPU server:
     python -m agent.slideshow job.json
-job.json: {"out", "progress", "slides": [{"path", "lines": [3 strings]}], "per", "music", "phone", "website"}
+job.json: {"out", "progress", "slides": [{"path", "lines": [3 strings]}], "per", "music", "phone", "website", "shift"}
 The progress file gets a number from 0 to 100 while it works.
 
 Layout:
@@ -387,9 +387,10 @@ def ffmpeg_exe() -> str:
 def build(job: dict) -> list[Slide]:
     items = job["slides"][:MAX_PICTURES]
     per, total = timing(len(items), job.get("per", 4))
+    shift = int(job.get("shift") or 0)      # auto videos start the moves at a different place each time
     slides = []
     for k, it in enumerate(items):
-        slides.append(Slide(slide_canvas(it["path"]), MOTIONS[k % len(MOTIONS)], detail_card(it.get("lines") or []),
+        slides.append(Slide(slide_canvas(it["path"]), MOTIONS[(k + shift) % len(MOTIONS)], detail_card(it.get("lines") or []),
                             k * per, per))
     bg, pieces = end_card(job.get("phone") or "93155 45821", job.get("website") or "www.arambhika.com")
     slides.append(Slide(None, "", pieces, len(items) * per, END_SECONDS, still=bg))
