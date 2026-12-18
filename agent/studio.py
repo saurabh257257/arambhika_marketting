@@ -364,7 +364,7 @@ def add_post(vid: int, platform: str, when: str) -> int:
     with db.connect() as c:
         pid = c.execute("INSERT INTO video_posts(video_id,platform,post_at,status,created_at) VALUES(?,?,?,?,?)",
                         (vid, platform, db.iso(at.astimezone(timezone.utc)), "scheduled", db.iso())).lastrowid
-    db.log("video", f"Scheduled '{v['title']}' on {platform} for {at.astimezone(config.TZ):%d %b %H:%M}")
+    db.log("video", f"Scheduled '{v['title']}' on {platform} for {at.astimezone(config.TZ):%d %b %H:%M} IST")
     return pid
 
 

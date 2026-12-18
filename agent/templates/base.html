@@ -18,7 +18,7 @@
    else 'more' %}
 {% set subnav = {
   'chats': [('/chats','All chats'), ('/questions','Questions'), ('/approvals','Waiting for you'), ('/leads','Leads')],
-  'youtube': [('/videos/create','AI Video'), ('/videos/nonai','Non-AI Video'), ('/videos/library','Library'), ('/videos/schedule','Schedule'), ('/youtube/comments','Comments'), ('/videos/setup','Presenter')],
+  'youtube': [('/videos/create','AI Video'), ('/videos/nonai','Non-AI Video'), ('/videos/auto','Auto Non-AI'), ('/videos/library','Library'), ('/videos/schedule','Schedule'), ('/youtube/comments','Comments'), ('/videos/setup','Presenter')],
   'kb': [('/kb','Details'), ('/kb/products','Products')],
   'images': [],
   'costs': [],
@@ -43,7 +43,7 @@
 {% if settings.kill_switch %}<div class="banner danger">Kill switch is ON. The agent sends nothing automatically. <form method="post" action="/kill" class="inline"><input type="hidden" name="on" value="0"><button>Turn off</button></form></div>{% endif %}
 {% if flash %}<div class="banner">{{ flash }}</div>{% endif %}
 <main>{% block body %}{% endblock %}</main>
-<footer>Version {{ version }} · Replies to: {{ 'everyone' if settings.audience == 'everyone' else 'test numbers only' }}
+<footer>{{ ist_now() }} · All times are India time (IST) · Version {{ version }} · Replies to: {{ 'everyone' if settings.audience == 'everyone' else 'test numbers only' }}
   {% if settings.login_required %}<form method="post" action="/logout" class="inline"><button class="link">Log out</button></form>{% endif %}</footer>
 <script src="/static/app.js?v={{ version }}"></script>
 </body>

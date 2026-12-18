@@ -3,7 +3,7 @@
 <form method="post" action="/products/sync"><button class="small">↻ Refresh from website</button></form></div>
 <p class="muted">Tap a product to add notes, or documents with a title (datasheet, price list, photos) the WhatsApp agent can send.</p>
 {% if left_out %}<p class="muted small">Not used by the agent (left out on purpose): {{ left_out }}.</p>{% endif %}
-<p class="muted small">Products, details, prices, links and photos come from arambhika.com and refresh by themselves every day{% if last_sync %} (last: {{ last_sync.replace('T', ' ') }}){% endif %}.</p>
+<p class="muted small">Products, details, prices, links and photos come from arambhika.com and refresh by themselves every day{% if last_sync %} (last: {{ last_sync }}){% endif %}.</p>
 <form class="row" method="get">
   <input name="q" value="{{ q }}" placeholder="Search products">
   {% if cats %}<select name="cat" onchange="this.form.submit()"><option value="">All types</option>

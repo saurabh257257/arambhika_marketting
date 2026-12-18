@@ -108,7 +108,10 @@ def create(title: str, description: str, hashtags: str, slides: list[dict], uplo
         lines = [clean_line(x) for x in (s.get("lines") or [])][:3]
         lines += [""] * (3 - len(lines))
         if s.get("kind") == "product" and str(s.get("id") or "").strip():
-            plan.append({"kind": "product", "id": str(s["id"]).strip(), "lines": lines})
+            item = {"kind": "product", "id": str(s["id"]).strip(), "lines": lines}
+            if isinstance(s.get("pic"), int) and s["pic"] > 0:
+                item["pic"] = s["pic"]      # which of the product's site pictures (0 = main one)
+            plan.append(item)
             product_ids.append(str(s["id"]).strip())
         elif s.get("kind") == "upload" and isinstance(s.get("index"), int) and 0 <= s["index"] < len(uploads):
             plan.append({"kind": "upload", "index": s["index"], "lines": lines})
@@ -135,13 +138,15 @@ def create(title: str, description: str, hashtags: str, slides: list[dict], uplo
     return vid
 
 
-async def _product_picture(pid: str) -> bytes | None:
-    """The product's store picture, else the first picture added in the Knowledge base."""
+async def _product_picture(pid: str, pic: int = 0) -> bytes | None:
+    """The product's store picture (number pic when it has that many, else the main one), else the first picture
+    added in the Knowledge base."""
     with db.connect() as c:
         row = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone()
     if not row:
         return None
-    url = library.zoho_image_url(row)
+    urls = library.zoho_image_urls(row)
+    url = urls[pic] if 0 <= pic < len(urls) else (urls[0] if urls else "")
     if url:
         try:
             async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
@@ -195,7 +200,7 @@ async def make(vid: int) -> None:
                 if p["kind"] == "product":
                     f = d / f"p{n + 1}.jpg"
                     if not f.exists():
-                        data = await _product_picture(p["id"])
+                        data = await _product_picture(p["id"], int(p.get("pic") or 0))
                         if data:
                             try:
                                 f.write_bytes(await asyncio.to_thread(studio._as_jpeg, data))
@@ -229,7 +234,8 @@ async def make(vid: int) -> None:
             music = track_path(v["music"] or "")
             job = {"out": str(video.ad_path(vid)), "progress": str(work / "progress.txt"), "slides": slides,
                    "per": int(v["per"] or DEFAULT_PER), "music": str(music) if music else "",
-                   "phone": s.get("ad_phone") or "93155 45821", "website": s.get("ad_website") or "www.arambhika.com"}
+                   "phone": s.get("ad_phone") or "93155 45821", "website": s.get("ad_website") or "www.arambhika.com",
+                   "shift": vid % 6}
             (work / "job.json").write_text(json.dumps(job))
             video.ad_path(vid).parent.mkdir(parents=True, exist_ok=True)
             await _run(work)

@@ -115,6 +115,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "learn_daily": True,              # nightly review of chats that suggests new knowledge
     "learn_time": "21:00",
     "learn_last_day": "",
+    # Videos > Auto Non-AI (autovideo.py): picture Shorts planned and made daily, posted only after his Approve
+    "auto_on": True,
+    "auto_slots": "09:00, 13:00, 17:00, 19:30",      # suggested YouTube post times, India time
+    "auto_kinds": "showcase, cross, showcase, cross",  # video type per slot: showcase | cross | compare
+    "auto_make_time": "07:00",                          # today's videos are made from this time
+    "auto_cooldown_days": 5,                            # a product is not used again for this many days
+    "auto_max_waiting": 8,                              # no new videos while this many wait for his OK
 }
 
 
