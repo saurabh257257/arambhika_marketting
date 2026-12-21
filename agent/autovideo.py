@@ -1171,11 +1171,37 @@ def _names(ids: list[str]) -> dict[str, dict]:
     return out
 
 
+def _state(r: dict) -> tuple[str, str]:
+    """(css class, words) for one coming-up video."""
+    post = r.get("post") or {}
+    if r["status"] == "planned":
+        return "planned", "Planned (made a day ahead, then posted by itself)"
+    if r["status"] == "making":
+        return "making", "Being made now"
+    if r["status"] == "failed":
+        return "failed", "Failed, will not post: " + (r.get("note") or r.get("verror") or "")[:120]
+    if r.get("vstatus") == "published" or post.get("status") == "posted":
+        return "posted", "On YouTube"
+    if post.get("status") == "posting":
+        return "posted", "Uploading to YouTube now"
+    if post.get("status") == "scheduled":
+        return "scheduled", "Made · posts on YouTube " + _local(post["post_at"]) + " by itself"
+    if post.get("status") == "failed":
+        return "failed", "YouTube post failed: " + (post.get("result") or "")[:120]
+    if r.get("waiting"):
+        return "held", "Made · waiting for your Approve" + (f": {r['hold']}" if r.get("hold") else "")
+    return "made", "Made"
+
+
 def view() -> dict[str, Any]:
     top_up()
     with db.connect() as c:
-        nxt = [dict(r) for r in c.execute("SELECT * FROM auto_plan WHERE status='planned' ORDER BY slot_at, id LIMIT ?",
-                                          (PLAN_AHEAD + 2 * len(slots()),))]
+        today0 = datetime.combine(datetime.now(config.TZ).date(), dtime(0, 0), config.TZ)
+        # coming up: everything from today on that is not skipped (planned, being made, made, scheduled, posted)
+        nxt = [dict(r) for r in c.execute(
+            "SELECT a.*, v.status AS vstatus, v.youtube_id, v.error AS verror FROM auto_plan a LEFT JOIN videos v "
+            "ON v.id=a.video_id WHERE a.status!='skipped' AND a.slot_at>=? ORDER BY a.slot_at, a.id LIMIT ?",
+            (db.iso(today0.astimezone(timezone.utc)), PLAN_AHEAD + 3 * len(slots())))]
         hist = [dict(r) for r in c.execute(
             "SELECT a.*, v.status AS vstatus, v.youtube_id, v.error AS verror FROM auto_plan a LEFT JOIN videos v "
             "ON v.id=a.video_id WHERE a.status!='planned' ORDER BY a.id DESC LIMIT 40")]
@@ -1198,11 +1224,14 @@ def view() -> dict[str, Any]:
         r["shows"] = [{"lines": [x for x in (sl.get("lines") or []) if x], "price": sl.get("price") or "",
                        "premium": bool(sl.get("premium"))} for sl in slides]
     waiting = {w["video_id"] for w in waiting_ok()}
-    for r in hist:
+    for r in hist + nxt:
         r["waiting"] = r.get("video_id") in waiting
+    for r in nxt:
+        r["state"] = _state(r)
     s = db.all_settings()
     held = sum(1 for r in hist if r["waiting"] and r.get("hold"))
-    first = nxt[0] if nxt else {}
+    planned = [r for r in nxt if r["status"] == "planned"]
+    first = planned[0] if planned else {}
     return {"next": nxt, "history": hist, "waiting": len(waiting), "held": held, "on": bool(s.get("auto_on")),
             "run_kind": first.get("kind") or "showcase", "run_lang": first.get("lang") or "en",
             "run_when": first.get("slot_at") or "",

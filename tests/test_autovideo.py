@@ -151,7 +151,7 @@ def test_run_now_makes_video_waits_for_approve_then_schedules(monkeypatch):
     client = TestClient(__import__("agent.web", fromlist=["app"]).app)
     client.post("/login", data={"password": "abcdefghij"})
     page = client.get("/videos/auto")
-    assert page.status_code == 200 and "planned</h2>" in page.text and "Run now" in page.text
+    assert page.status_code == 200 and "Coming up: today, tomorrow" in page.text and "Run now" in page.text
     assert "IST" in page.text
     r = client.post("/videos/auto/run", follow_redirects=False)
     assert r.status_code == 303
@@ -564,3 +564,20 @@ def test_one_time_clean_runs_on_first_tick(monkeypatch):
     again = _planned_id()
     asyncio.run(autovideo.tick())
     assert autovideo._row(again)["status"] in ("planned", "making")
+
+
+def test_coming_up_lists_made_and_scheduled_videos_with_their_state(monkeypatch):
+    _setup(n_copies=3)
+    monkeypatch.setattr(autovideo, "_spawn", lambda pid, vid: None)
+    autovideo.top_up()
+    pid = _planned_id()
+    vid = autovideo.start(pid)
+    _make_ready(vid)
+    autovideo.sync_status()
+    autovideo.schedule_waiting()                 # auto-post: no tap
+    v = autovideo.view()
+    first = next(r for r in v["next"] if r["id"] == pid)
+    assert first["state"][0] == "scheduled" and "by itself" in first["state"][1]
+    assert any(r["state"][0] == "planned" for r in v["next"])
+    page = _client().get("/videos/auto")
+    assert "posts on YouTube" in page.text and "by itself" in page.text
