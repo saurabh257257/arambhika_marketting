@@ -44,7 +44,8 @@
   <div class="row between"><h2>What gets views</h2>
     <form method="post" action="/videos/auto/results/refresh"><button class="small">Update numbers now</button></form></div>
   <p class="muted small">Every morning the views, likes and watch time of each auto video are read from YouTube and averaged by language, type, post time, opening, music and premium. Plain counting, no AI, no cost. A video counts after 2 days; a choice needs 3 videos.
-    {% if results.updated %}Last read {{ results.updated }}.{% endif %} {% if results.note %}<span class="held">{{ results.note }}</span>{% endif %}</p>
+    {% if results.updated %}Last read {{ results.updated }}.{% endif %} {% if results.note %}<span class="held">{{ results.note }}</span>{% endif %}
+    <a href="/videos/schedule#reconnect">Reconnect YouTube (for watch time)</a></p>
   {% if results.suggestions %}<div class="plan">{% for g in results.suggestions %}
     <div class="pitem"><div>{{ g.text }}</div>
       <form method="post" action="/videos/auto/suggestion" class="row"><input type="hidden" name="key" value="{{ g.key }}">

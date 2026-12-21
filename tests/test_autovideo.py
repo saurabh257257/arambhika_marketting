@@ -477,3 +477,18 @@ def test_results_report_averages_by_tag_and_suggestion_changes_a_slot(monkeypatc
     assert r.status_code == 303
     assert autovideo.lang_slots()[0] == "hi"
     assert sugg[0]["key"] not in {s["key"] for s in ytstats.suggestions()}
+
+
+def test_schedule_page_shows_reconnect_for_watch_time(monkeypatch):
+    from agent import web
+    _setup()
+    config.set_values({"YOUTUBE_REFRESH_TOKEN": "r", "YOUTUBE_CLIENT_ID": "cid", "YOUTUBE_CLIENT_SECRET": "s"})
+
+    async def status(force=False):
+        return {"ok": True, "problems": [], "channel": {"title": "Arambhika"}, "can_watch_time": False}
+    monkeypatch.setattr(web.youtube, "status", status)
+    web._fast_cache.clear()
+    page = _client().get("/videos/schedule")
+    assert "Reconnect YouTube (for watch time)" in page.text and 'id="reconnect"' in page.text
+    assert "yt-analytics.readonly" in page.text      # the sign-in link asks for the new right
+    assert "/videos/schedule#reconnect" in _client().get("/videos/auto").text

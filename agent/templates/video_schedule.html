@@ -20,6 +20,19 @@
 </section>
 {% endif %}
 
+{% if yt_set and yt and not problems and not yt.can_watch_time and connect_url %}
+<section class="card" id="reconnect">
+  <h2>Reconnect YouTube (for watch time)</h2>
+  <p class="small">YouTube is connected, but without the right to read <b>watch time</b> for the "What gets views" results. Views and likes already work. Do this once:</p>
+  <ol class="small">
+    <li><a href="{{ connect_url }}" target="_blank" rel="noopener"><b>Open Google sign-in</b></a>, choose <b>info@arambhika.com</b> and press <b>Allow</b> (it now also asks for YouTube Analytics).</li>
+    <li>Google then shows <i>"This site can't be reached"</i>. That is expected.</li>
+    <li>Copy the whole address from the browser bar (it starts with <code>http://localhost/?...code=</code>), paste it below and press <b>Reconnect</b>.</li>
+  </ol>
+  <form method="post" action="/youtube/connect" class="row"><input name="code" placeholder="http://localhost/?code=..." required autocomplete="off"><button class="primary">Reconnect</button></form>
+</section>
+{% endif %}
+
 {% macro picker(platform) %}
 <form method="post" action="/videos/schedule" class="pick">
   <input type="hidden" name="platform" value="{{ platform }}">
