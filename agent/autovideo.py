@@ -810,7 +810,8 @@ async def make(plan_id: int, vid: int) -> None:
     await nonai.make(vid)
     v = video.get(vid)
     ok = bool(v) and v["status"] == "ready"
-    hold = hold_reason(v) if ok else ""
+    before = _row(plan_id)
+    hold = (hold_reason(v) or (before["hold"] if before else "") or "") if ok else ""
     with db.connect() as c:
         c.execute("UPDATE auto_plan SET status=?, note=?, hold=? WHERE id=?",
                   ("made" if ok else "failed", "" if ok else ((v["error"] if v else "") or "")[:300], hold, plan_id))
@@ -841,8 +842,20 @@ def _spawn(plan_id: int, vid: int) -> None:
     t.add_done_callback(_bg.discard)
 
 
-def run_now() -> int:
-    """Make the next planned video at once (the button). Returns the Library video id."""
+SAVE_ONLY = "Made with Run now as Save only: press Approve to post it."
+
+
+def next_planned() -> dict | None:
+    """The next planned video (Run now's box shows its type and language as the defaults)."""
+    top_up()
+    with db.connect() as c:
+        r = c.execute("SELECT * FROM auto_plan WHERE status='planned' ORDER BY slot_at, id LIMIT 1").fetchone()
+    return dict(r) if r else None
+
+
+def run_now(kind: str = "", language: str = "", post: bool = True) -> int:
+    """Make the next planned video at once (the button), with the type and language he picked in its box.
+    post=False (Save only): it waits for his Approve even in auto-post mode. Returns the Library video id."""
     top_up()
     for _ in range(3):
         with db.connect() as c:
@@ -850,10 +863,15 @@ def run_now() -> int:
         if not r:
             raise ValueError("Nothing planned: no website products with a price and a picture yet")
         try:
+            if kind in KINDS and language in lang.LANGS:
+                change(r["id"], kind, language)
             vid = start(r["id"])
         except ValueError:
             top_up()
             continue
+        if not post:
+            with db.connect() as c:
+                c.execute("UPDATE auto_plan SET hold=? WHERE id=?", (SAVE_ONLY, r["id"]))
         db.log("video", "Auto Non-AI: making the next planned video now (Run now)")
         _spawn(r["id"], vid)
         top_up()
@@ -1121,7 +1139,10 @@ def view() -> dict[str, Any]:
         r["waiting"] = r.get("video_id") in waiting
     s = db.all_settings()
     held = sum(1 for r in hist if r["waiting"] and r.get("hold"))
+    first = nxt[0] if nxt else {}
     return {"next": nxt, "history": hist, "waiting": len(waiting), "held": held, "on": bool(s.get("auto_on")),
+            "run_kind": first.get("kind") or "showcase", "run_lang": first.get("lang") or "en",
+            "run_when": first.get("slot_at") or "",
             "auto_post": bool(s.get("auto_post")), "paused": bool(s.get("auto_paused")), "daily_cap": daily_cap(),
             "premium_words": s.get("auto_premium_words") or "",
             "slots": ", ".join(f"{h:02d}:{m:02d}" for h, m in slots()),

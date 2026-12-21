@@ -19,4 +19,8 @@
 .slotrow select{width:auto}
 .restabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
 .restabs th{text-align:left;font-size:12px;padding:4px 8px}
+.runbox{position:relative}
+.runbox summary{list-style:none;cursor:pointer;display:inline-block;background:linear-gradient(135deg,var(--accent),var(--accent-dark));color:#fff;padding:8px 16px;border-radius:8px;font-weight:600}
+.runbox summary::-webkit-details-marker{display:none}
+.runbox[open] form{position:absolute;right:0;z-index:5;min-width:300px;box-shadow:0 6px 24px rgba(0,0,0,.15)}
 </style>

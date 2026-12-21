@@ -3,7 +3,16 @@
 
 <div class="row between"><h1>Auto Non-AI videos</h1>
   <span class="row">
-    <form method="post" action="/videos/auto/run"><button class="primary">Run now</button></form>
+    <details class="runbox"><summary class="button primary">Run now</summary>
+      <form method="post" action="/videos/auto/run" class="pitem" style="margin-top:6px">
+        <b>Make a video now</b>
+        <label>Video type <select name="kind">{% for k, name in auto.kind_names.items() %}<option value="{{ k }}" {{ 'selected' if k == auto.run_kind }}>{{ name }}</option>{% endfor %}</select></label>
+        <label>Language <select name="lang">{% for l in auto.langs %}<option value="{{ l.code }}" {{ 'selected' if l.code == auto.run_lang }}>{{ l.name }}</option>{% endfor %}</select></label>
+        <label style="flex-direction:row;align-items:center;gap:6px;justify-content:flex-start"><input type="radio" name="post" value="post" checked style="width:auto;margin:0"> {% if auto.auto_post and not auto.paused %}Post at its time{% if auto.run_when %} ({{ auto.run_when|local }}){% endif %} by itself{% else %}Wait for my Approve (Approve first is on){% endif %}</label>
+        <label style="flex-direction:row;align-items:center;gap:6px;justify-content:flex-start"><input type="radio" name="post" value="save" style="width:auto;margin:0"> Save only: keep it in the Library until I press Approve</label>
+        <button class="primary">Make</button>
+      </form>
+    </details>
     {% if auto.waiting %}<form method="post" action="/videos/auto/approve-all" onsubmit="return confirm('Approve all {{ auto.waiting }} waiting videos? Each posts on YouTube at its time.')"><button>Approve all ({{ auto.waiting }})</button></form>{% endif %}
   </span>
 </div>
@@ -12,7 +21,7 @@
   {% elif auto.on %}<b>On.</b> Every day from {{ auto.make_time }} IST the videos planned for today are made on our server (under 30 s each) and put in the <a href="/videos/library?kind=nonai">Library</a>.
   {% else %}<b>Off.</b> Nothing is made by itself; <b>Run now</b> still makes the next one.{% endif %}
   {% if auto.auto_post %}Made videos go on the YouTube schedule by themselves (at most {{ auto.daily_cap }} a day).{% else %}Nothing goes to YouTube until you press <b>Approve</b>. Then it posts at its time.{% endif %} All times are IST.
-  <b>Run now</b> makes the next planned video at once. Products are taken from arambhika.com ({{ auto.products }} with a price and pictures).
+  <b>Run now</b> lets you pick the type and language, then makes the next planned video at once. Products are taken from arambhika.com ({{ auto.products }} with a price and pictures).
 </p>
 
 {% include "_auto_plan.html" %}

@@ -1182,13 +1182,18 @@ async def video_auto_suggestion(key: str = Form(...), action: str = Form("accept
 
 
 @app.post("/videos/auto/run")
-async def video_auto_run():
+async def video_auto_run(kind: str = Form(""), lang: str = Form(""), post: str = Form("post")):
     try:
-        vid = autovideo.run_now()
+        autovideo.run_now(kind, lang, post != "save")   # in the loop: it starts the maker task
     except ValueError as e:
         return back("/videos/auto", str(e))
-    return back("/videos/auto#history", "Making the next planned video now (1 to 3 minutes). It lands in the Library "
-                                        "and waits for your Approve.")
+    if post == "save":
+        after = "It lands in the Library and waits for your Approve."
+    elif autovideo.auto_posting():
+        after = "It lands in the Library and goes on the YouTube schedule at its time by itself."
+    else:
+        after = "It lands in the Library and waits for your Approve (Approve first is on)."
+    return back("/videos/auto#history", f"Making the video now (1 to 3 minutes). {after}")
 
 
 def _auto_back(back_to: str) -> str:
