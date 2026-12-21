@@ -295,6 +295,8 @@ def facts(p: dict) -> dict:
             if m and m not in sizes and not any(m in s for s in sizes):
                 sizes.append(m)
     fmt = next((f for f in CELL_FORMATS if f in (p.get("name") or "")), "")
+    if fmt:   # the product name wins: one site page lists "Cell format: 32650" on a 2P(21700) strip (21 Dec 2026)
+        specs = [(k, fmt if k.lower() == "cell format" and v != fmt else v) for k, v in specs]
     sentences = [s for s in re.split(r"(?<=[.!?])\s+", first_line)   # "premium" only ever via the header
                  if s and not _BAD_SENTENCE.search(s) and ":" not in s and len(s) > 25
                  and not re.search(r"\bpremium\b", s, re.I)]
@@ -1002,6 +1004,12 @@ async def tick() -> None:
     if not db.get_setting("auto_clean_21dec"):   # his ask (21 Dec 2026): clean the plan once after the changes
         db.set_setting("auto_clean_21dec", True)
         clean_and_replan()
+    if not db.get_setting("auto_cellfmt_fix"):   # planned before the cell format fix: plan those again (not made ones)
+        db.set_setting("auto_cellfmt_fix", True)
+        with db.connect() as c:
+            c.execute("UPDATE auto_plan SET status='skipped', note='Planned again (cell format fix)' WHERE "
+                      "status='planned'")   # all planned ones, so the plan has no gaps
+        top_up()
     s = db.all_settings()
     if not s.get("auto_on") or s.get("kill_switch") or s.get("auto_paused"):
         return
