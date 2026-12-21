@@ -7,7 +7,9 @@ The types per slot are one setting (auto_kinds), so changing the mix is one edit
 
 How it runs:
   * the plan always holds the next 5 (or more) videos: type, products, title, music and the suggested post time
-  * at auto_make_time (India time) the videos planned for today are made with the normal Non-AI maker
+  * 21 Dec 2026: the plan always covers today and tomorrow (all slots), and from auto_make_time each day the
+    videos for today AND tomorrow are made, so tomorrow's posts are on the schedule a day ahead. Made with the
+    normal Non-AI maker
     (nonai.py + slideshow.py: Pillow + ffmpeg, no Claude, no HeyGen, no cost) and land in the Library
   * 21 Dec 2026 (Saurabh: "can it be auto approved"): a made video goes on the YouTube schedule at its slot by
     itself (setting auto_post; off = the old approve-first). A video with a missing picture or product data is
@@ -679,20 +681,30 @@ def _insert(p: dict) -> int:
              p.get("opening") or "")).lastrowid
 
 
+def _end_of_tomorrow() -> datetime:
+    return datetime.combine(datetime.now(config.TZ).date() + timedelta(days=2), dtime(0, 0), config.TZ)
+
+
 def top_up() -> int:
-    """Keep at least PLAN_AHEAD videos planned, on the next free slots. Returns how many were added."""
+    """Keep at least PLAN_AHEAD videos planned AND every slot until the end of tomorrow planned (so tomorrow's
+    four are visible a day ahead), on the next free slots. Returns how many were added."""
     with db.connect() as c:
         planned = c.execute("SELECT COUNT(*) FROM auto_plan WHERE status='planned'").fetchone()[0]
         last = c.execute("SELECT MAX(slot_at) AS m FROM auto_plan WHERE status!='skipped'").fetchone()["m"]
         last_music = (c.execute("SELECT music FROM auto_plan ORDER BY id DESC LIMIT 1").fetchone() or {"music": ""})["music"]
-    need = PLAN_AHEAD - planned
-    if need <= 0:
-        return 0
     start = max(datetime.fromisoformat(last) if last else db.now(), db.now())
+    horizon = _end_of_tomorrow()
+    times = []
+    for at in _slot_times(start, PLAN_AHEAD + 2 * len(slots())):
+        if len(times) >= max(0, PLAN_AHEAD - planned) and at >= horizon:
+            break
+        times.append(at)
+    if not times:
+        return 0
     used = recent_ids()
     rng = random.Random()
     added = 0
-    for at in _slot_times(start, need):
+    for at in times:
         p = plan_one(kind_for(at), at, rng, used, last_music)
         if not p:
             break
@@ -966,22 +978,31 @@ async def tick() -> None:
     mt = _clock(str(s.get("auto_make_time") or "07:00")) or (7, 0)
     if (now.hour, now.minute) < mt:
         return
-    tomorrow0 = today0 + timedelta(days=1)
-    with db.connect() as c:
-        due = [r["id"] for r in c.execute(
-            "SELECT id FROM auto_plan WHERE status='planned' AND slot_at>=? AND slot_at<? ORDER BY slot_at",
-            (db.iso(today0.astimezone(timezone.utc)), db.iso(tomorrow0.astimezone(timezone.utc))))]
-    if not due:
+    with db.connect() as c:   # today's and tomorrow's: tomorrow's are made (and scheduled) a day ahead
+        rows = [dict(r) for r in c.execute(
+            "SELECT id, slot_at FROM auto_plan WHERE status='planned' AND slot_at>=? AND slot_at<? ORDER BY slot_at",
+            (db.iso(today0.astimezone(timezone.utc)), db.iso(_end_of_tomorrow().astimezone(timezone.utc))))]
+    if not rows:
         return
-    cap_left = daily_cap() - _made_today(now)
-    if cap_left <= 0:
+    due, over, per_day = [], [], {}
+    for r in rows:   # the daily limit counts each day on its own
+        day = datetime.fromisoformat(r["slot_at"]).astimezone(config.TZ)
+        if day.date() not in per_day:
+            per_day[day.date()] = _made_today(day)
+        if per_day[day.date()] >= daily_cap():
+            over.append(r["id"])
+            continue
+        per_day[day.date()] += 1
+        due.append(r["id"])
+    if over:
         with db.connect() as c:
             c.execute(f"UPDATE auto_plan SET status='skipped', note='Daily limit reached' WHERE id IN "
-                      f"({','.join('?' * len(due))})", due)
+                      f"({','.join('?' * len(over))})", over)
         top_up()
+    if not due:
         return
     limit = int(s.get("auto_max_waiting") or 8)
-    room = min(limit - len(waiting_ok()), cap_left)
+    room = limit - len(waiting_ok())
     if room <= 0:
         if db.get_setting("auto_full_day") != now.date().isoformat():
             db.set_setting("auto_full_day", now.date().isoformat())
@@ -999,7 +1020,7 @@ async def tick() -> None:
             continue
         _spawn(pid, vid)
         made += 1
-    db.log("video", f"Auto Non-AI: making {made} video(s) for today")
+    db.log("video", f"Auto Non-AI: making {made} video(s) for today and tomorrow")
     top_up()
 
 
@@ -1112,7 +1133,7 @@ def view() -> dict[str, Any]:
     top_up()
     with db.connect() as c:
         nxt = [dict(r) for r in c.execute("SELECT * FROM auto_plan WHERE status='planned' ORDER BY slot_at, id LIMIT ?",
-                                          (PLAN_AHEAD,))]
+                                          (PLAN_AHEAD + 2 * len(slots()),))]
         hist = [dict(r) for r in c.execute(
             "SELECT a.*, v.status AS vstatus, v.youtube_id, v.error AS verror FROM auto_plan a LEFT JOIN videos v "
             "ON v.id=a.video_id WHERE a.status!='planned' ORDER BY a.id DESC LIMIT 40")]
