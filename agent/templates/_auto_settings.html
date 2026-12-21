@@ -1,0 +1,27 @@
+<form class="card vform" method="post" action="/videos/auto/settings" id="settings">
+  <input type="hidden" name="back_to" value="{{ back_to }}#settings">
+  <h2>Auto videos: post times, types and languages</h2>
+  <label style="flex-direction:row;align-items:center;gap:8px;justify-content:flex-start"><input type="checkbox" name="on" value="1" {{ 'checked' if auto.on }} style="width:auto;margin:0"> Make the videos every day by themselves</label>
+  <label>Post times, IST (comma between them, one video each)
+    <input name="slots" value="{{ auto.slots }}"></label>
+  <div>
+    <label>Video type and language for each post time</label>
+    {% for t, kind, lg in auto.slot_kinds %}<div class="slotrow"><span style="min-width:60px">{{ t }}</span>
+      <select name="kinds">{% for k, name in auto.kind_names.items() %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ name }}</option>{% endfor %}</select>
+      <select name="langs">{% for l in auto.langs %}<option value="{{ l.code }}" {{ 'selected' if l.code == lg }}>{{ l.name }}</option>{% endfor %}
+        <option value="{{ auto.rotate }}" {{ 'selected' if lg == auto.rotate }}>Rotate regional (new one each day)</option></select></div>{% endfor %}
+    <ul class="muted small">{% for k, name in auto.kind_names.items() %}<li><b>{{ name }}</b>: {{ auto.kind_help[k] }}</li>{% endfor %}</ul>
+  </div>
+  <div>
+    <label>Languages for "Rotate regional", in this order</label>
+    <div class="slotrow">{% for l in auto.langs if l.code != 'en' %}<label style="flex-direction:row;align-items:center;gap:4px"><input type="checkbox" name="regional" value="{{ l.code }}" {{ 'checked' if l.code in auto.regional }} style="width:auto;margin:0"> {{ l.name }}</label>{% endfor %}</div>
+    <p class="muted small">Each video gets a voice-over and on-screen text in its language; product names, sizes, specs and prices stay in English letters.</p>
+  </div>
+  <div class="two">
+    <label>Make today's videos from (IST) <input type="time" name="make_time" value="{{ auto.make_time }}"></label>
+    <label>Don't repeat a product for (days) <input type="number" name="cooldown" min="0" max="30" value="{{ auto.cooldown }}"></label>
+    <label>Stop making new ones when this many wait for your OK <input type="number" name="max_waiting" min="1" max="40" value="{{ auto.max_waiting }}"></label>
+  </div>
+  <p class="muted small">Changing post times or types plans the waiting videos again. YouTube allows 100 uploads a day through our connection, so 4 a day is far below the limit.</p>
+  <button class="primary">Save</button>
+</form>

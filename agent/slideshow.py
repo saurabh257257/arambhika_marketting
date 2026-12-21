@@ -330,8 +330,15 @@ CARD_BOX = (900, 820)  # the biggest the picture card gets (before overscan)
 TEXT_TOP = 1010        # the lines start here (middle area pixels)
 
 
-def slide_canvas(path: str, colours: tuple, seed: int) -> Image.Image:
-    """The colour background and the picture on a white card, a little bigger than the middle area."""
+CARD_BOX_PRICE = (860, 640)    # a smaller picture card on slides with a price tag, so the text has room
+CARD_Y_PRICE = 0.27
+TEXT_TOP_PRICE = 830
+
+
+def slide_canvas(path: str, colours: tuple, seed: int, compact: bool = False) -> Image.Image:
+    """The colour background and the picture on a white card, a little bigger than the middle area.
+    compact: the smaller, higher card used when a price tag is shown."""
+    box, card_y = (CARD_BOX_PRICE, CARD_Y_PRICE) if compact else (CARD_BOX, CARD_Y)
     cw, ch = round(W * OVERSCAN), round(MID_H * OVERSCAN)
     src = ImageOps.exif_transpose(Image.open(path))
     src.load()
@@ -343,14 +350,14 @@ def slide_canvas(path: str, colours: tuple, seed: int) -> Image.Image:
     src = src.convert("RGB")
     canvas = decorate(gradient((cw, ch), *colours), seed)
     pad = 26
-    box_w, box_h = int(CARD_BOX[0] * OVERSCAN) - 2 * pad, int(CARD_BOX[1] * OVERSCAN) - 2 * pad
+    box_w, box_h = int(box[0] * OVERSCAN) - 2 * pad, int(box[1] * OVERSCAN) - 2 * pad
     fg = src.copy()
     fg.thumbnail((box_w, box_h), Image.LANCZOS)
     if fg.width < box_w * 0.8 and fg.height < box_h * 0.8:   # small picture: grow it
         k = min(box_w * 0.9 / fg.width, box_h * 0.9 / fg.height)
         fg = fg.resize((max(1, int(fg.width * k)), max(1, int(fg.height * k))), Image.LANCZOS)
     card_w, card_h = fg.width + 2 * pad, fg.height + 2 * pad
-    x, y = (cw - card_w) // 2, int(ch * CARD_Y - card_h / 2)
+    x, y = (cw - card_w) // 2, int(ch * card_y - card_h / 2)
     shadow = Image.new("L", (card_w + 100, card_h + 100), 0)
     ImageDraw.Draw(shadow).rounded_rectangle((50, 50, 50 + card_w, 50 + card_h), 40, fill=150)
     shadow = shadow.resize((shadow.width // 4, shadow.height // 4)).filter(ImageFilter.GaussianBlur(6)).resize(shadow.size)
@@ -428,33 +435,93 @@ def label(text: str, face: Face, fg, bg, pad=(34, 14), radius=26, max_w: int = W
     return im
 
 
-def detail_card(lines: list[str], code: str = "en") -> list[TextPiece]:
+GOLD_TOP, GOLD_BOTTOM, GOLD_INK = (255, 226, 120), (205, 150, 25), (70, 45, 0)
+PRICE_INK = (0, 125, 70)
+
+
+def premium_header() -> Image.Image:
+    """A gold PREMIUM banner for the top of a premium product's picture (always in English, like a brand mark)."""
+    face = Face(FONT_BLACK, 64)
+    text = "PREMIUM"
+    tw = int(sum(face.length(ch) for ch in text) + 14 * (len(text) - 1))
+    h, side = 112, 58
+    im = Image.new("RGBA", (tw + 2 * side + 80, h + 12), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle((6, 12, im.width - 1, h + 11), h // 2, fill=(0, 0, 0, 90))
+    im.alpha_composite(shadow)
+    band = gradient((im.width - 6, h), GOLD_TOP, GOLD_BOTTOM, diagonal=False).convert("RGBA")
+    mask = Image.new("L", band.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, band.width - 1, band.height - 1), h // 2, fill=255)
+    im.paste(band, (0, 0), mask)
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((7, 7, band.width - 8, h - 8), (h - 14) // 2, outline=(255, 248, 215), width=3)
+    x = (band.width - tw) // 2
+    for ch in text:   # spaced capitals
+        face.draw(d, (x, (h - face.line_h) // 2 + 2), ch, GOLD_INK)
+        x += int(face.length(ch)) + 14
+    for cx in (side - 4, band.width - side + 4):   # a small diamond each side
+        cy = h // 2
+        d.polygon([(cx, cy - 15), (cx + 13, cy), (cx, cy + 15), (cx - 13, cy)], fill=GOLD_INK)
+    return im
+
+
+def price_tag(price: str) -> Image.Image:
+    """'₹183.28 / pc' on a white pill: the amount big and green, the unit smaller."""
+    amount, _, unit = price.partition(" / ")
+    fa, fu = Face(FONT_BLACK, 92), Face(FONT_BOLD, 52)
+    a_img = text_block(amount, fa, W - 300, 1, PRICE_INK)
+    u_img = text_block(f"/ {unit}", fu, 300, 1, INK) if unit else None
+    gap = 16 if u_img else 0
+    inner_w = a_img.width + gap + (u_img.width if u_img else 0)
+    im = Image.new("RGBA", (inner_w + 90, a_img.height + 36), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, im.width - 1, im.height - 1), im.height // 2, fill=WHITE + (255,))
+    d.rounded_rectangle((6, 6, im.width - 7, im.height - 7), (im.height - 12) // 2, outline=PRICE_INK + (255,), width=4)
+    im.alpha_composite(a_img, (45, 18))
+    if u_img:
+        im.alpha_composite(u_img, (45 + a_img.width + gap, 18 + a_img.height - u_img.height - 8))
+    return im
+
+
+def detail_card(lines: list[str], code: str = "en", price: str = "", premium: bool = False) -> list[TextPiece]:
     """The 3 lines under the picture: line 1 big white headline, line 2 one big spec on a yellow label,
-    line 3 a smaller detail. Empty lines are left out."""
+    line 3 a smaller detail, then the price tag when there is one. Empty lines are left out.
+    premium: a gold PREMIUM header at the top of the picture."""
     lines = [" ".join((s or "").split())[:80] for s in (list(lines) + ["", "", ""])[:3]]
-    if not any(lines):
-        return []
+    price = " ".join((price or "").split())[:24]
     pieces: list[TextPiece] = []
-    y = TEXT_TOP
+    if premium:
+        pieces.append(TextPiece(premium_header(), W // 2, 34, 0.02, "pop", 0.4, centred=True))
+    if not any(lines) and not price:
+        return pieces
+    top = len(pieces)
+    y = TEXT_TOP_PRICE if price else TEXT_TOP
     width = W - 110
+    small = 0.88 if price else 1.0     # a little smaller text when the price tag needs room
     if lines[0]:
-        f = fit_face(lines[0], FONT_BLACK, 84, width, 54, code, max_lines=2)
+        f = fit_face(lines[0], FONT_BLACK, int(84 * small), width, 54, code, max_lines=2)
         im = text_block(lines[0], f, width, 2, WHITE, stroke=5, stroke_fill=(0, 0, 0, 120))
         pieces.append(TextPiece(im, W // 2, y, 0.08, "pop", 0.38, centred=True))
         y += im.height + 22
     if lines[1]:
-        f = fit_face(lines[1], FONT_BLACK, 96, width - 70, 56, code, max_lines=2)
+        f = fit_face(lines[1], FONT_BLACK, int(96 * small), width - 90, 44 if price else 56, code,
+                     max_lines=1 if price else 2)
         im = label(lines[1], f, INK, SPEC_BG + (255,))
         pieces.append(TextPiece(im, W // 2, y, 0.38, "slide", 0.42, centred=True))
         y += im.height + 22
     if lines[2]:
-        f = fit_face(lines[2], FONT_SEMI, 50, width - 70, 38, code, max_lines=2)
+        f = fit_face(lines[2], FONT_SEMI, 50, width - 70, 36 if price else 38, code, max_lines=1 if price else 2)
         im = label(lines[2], f, WHITE, (0, 0, 0, 150), pad=(28, 10), radius=22)
         pieces.append(TextPiece(im, W // 2, y, 0.7, "rise", 0.32, centred=True))
         y += im.height
+    if price:
+        y += 24
+        im = price_tag(price)
+        pieces.append(TextPiece(im, W // 2, y, 0.95, "pop", 0.4, centred=True))
+        y += im.height
     over = y - (MID_H - 40)
     if over > 0:   # very long lines: move the block up into the picture card's bottom edge
-        for p in pieces:
+        for p in pieces[top:]:
             p.y -= over
     return pieces
 
@@ -639,8 +706,10 @@ def build(job: dict) -> list[Slide]:
     slides, at = [], 0.0
     for k, it in enumerate(items):
         colours = PALETTE[(k + shift) % len(PALETTE)]
-        slides.append(Slide(slide_canvas(it["path"], colours, k + shift), MOTIONS[(k + shift) % len(MOTIONS)],
-                            detail_card(it.get("lines") or [], code), at, lengths[k]))
+        slides.append(Slide(slide_canvas(it["path"], colours, k + shift, compact=bool(it.get("price"))),
+                            MOTIONS[(k + shift) % len(MOTIONS)],
+                            detail_card(it.get("lines") or [], code, it.get("price") or "", bool(it.get("premium"))),
+                            at, lengths[k]))
         at += lengths[k]
     bg, pieces = end_card(job.get("phone") or "93155 45821", job.get("website") or "www.arambhika.com", code)
     slides.append(Slide(None, "", pieces, at, end, still=bg, pulse=pieces[-3] if len(pieces) >= 3 else None))

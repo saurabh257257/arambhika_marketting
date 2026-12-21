@@ -1166,16 +1166,47 @@ async def video_auto_run():
                                         "and waits for your Approve.")
 
 
+def _auto_back(back_to: str) -> str:
+    """Auto video forms sit on the Auto Non-AI tab and on the Schedule page: go back to the one used."""
+    return back_to if back_to.startswith(("/videos/auto", "/videos/schedule")) else "/videos/auto"
+
+
 @app.post("/videos/auto/settings")
 async def video_auto_settings(on: str = Form(""), slots: str = Form(""), kinds: list[str] = Form([]),
                               make_time: str = Form("07:00"), cooldown: int = Form(5), max_waiting: int = Form(8),
-                              langs: list[str] = Form([]), regional: list[str] = Form([])):
+                              langs: list[str] = Form([]), regional: list[str] = Form([]),
+                              back_to: str = Form("/videos/auto#settings")):
+    to = _auto_back(back_to)
     try:
         autovideo.save_settings(bool(on), slots, kinds, make_time, cooldown, max_waiting,
                                 langs or None, regional or None)
     except ValueError as e:
-        return back("/videos/auto#settings", str(e))
-    return back("/videos/auto", "Saved. The plan below follows the new settings.")
+        return back(to, str(e))
+    return back(to.split("#")[0] + "#plan", "Saved. The plan follows the new settings.")
+
+
+@app.post("/videos/auto/posting")
+async def video_auto_posting(mode: str = Form("auto"), paused: str = Form(""), daily_cap: int = Form(4),
+                             premium_words: str = Form("premium"), back_to: str = Form("/videos/auto#posting")):
+    autovideo.save_posting(mode != "approve", bool(paused), daily_cap, premium_words)
+    if paused:
+        msg = "Paused. Nothing is made or posted by itself until you un-pause."
+    elif mode == "approve":
+        msg = "Saved. Each auto video now waits for your Approve."
+    else:
+        msg = f"Saved. Auto videos go on the YouTube schedule by themselves, at most {autovideo.daily_cap()} a day."
+    return back(_auto_back(back_to), msg)
+
+
+@app.post("/videos/auto/{pid}/change")
+async def video_auto_change(pid: int, kind: str = Form(...), lang: str = Form(...),
+                            back_to: str = Form("/videos/auto")):
+    to = _auto_back(back_to)
+    try:
+        await asyncio.to_thread(autovideo.change, pid, kind, lang)
+    except ValueError as e:
+        return back(to, str(e))
+    return back(to, "Changed. The video is made with this type and language.")
 
 
 @app.post("/videos/auto/{pid}/skip")
@@ -1246,7 +1277,8 @@ async def video_schedule_page(request: Request, v: int = 0):
     ctx = await _youtube_context()
     soon = (datetime.now(config.TZ) + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
     return render(request, "video_schedule.html", ready=ready, pick=v, yt_posts=studio.posts("youtube"),
-                  ig_posts=studio.posts("instagram"), default_when=soon.strftime("%Y-%m-%dT%H:%M"), **ctx)
+                  ig_posts=studio.posts("instagram"), default_when=soon.strftime("%Y-%m-%dT%H:%M"),
+                  auto=await asyncio.to_thread(autovideo.view), **ctx)
 
 
 @app.post("/videos/schedule")

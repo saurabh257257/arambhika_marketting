@@ -29,18 +29,25 @@ def _setup(n_copies: int = 1):
         for k in range(n_copies):
             for i, (cat, name, sku) in enumerate(CATS):
                 desc = NICKEL_DESC if sku == "PN1" else f"{name} is a good part for battery packs. Rs 99 per pcs."
-                c.execute("INSERT INTO products(id,name,category,url,status,description,updated_at,images,sku,unit,moq) "
-                          "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                c.execute("INSERT INTO products(id,name,category,url,status,description,updated_at,images,sku,unit,moq,"
+                          "min_rate,max_rate) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                           (f"p{k}-{i}", name, cat, f"slug-{k}-{i}", "active", desc, db.iso(),
                            json.dumps([f"https://www.arambhika.com/zimg/1/{i}.jpg", f"https://www.arambhika.com/zimg/1/{i}b.jpg"]),
-                           f"{sku}{k}", "pcs", 10))
+                           f"{sku}{k}", "pcs", 10, 760 if sku == "PN1" else 99, 760 if sku == "PN1" else 99))
+            # a website product without a price: never used in a video
+            c.execute("INSERT INTO products(id,name,category,url,status,description,updated_at,images,sku,unit) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                      (f"np{k}", "No Price Tape 12mm", "Tapes General Use", f"np-{k}", "active", "A tape.", db.iso(),
+                       json.dumps(["https://www.arambhika.com/zimg/1/np.jpg"]), f"NP{k}", "pcs"))
 
 
-def _no_price(text: str) -> bool:
-    return "Rs" not in text and "₹" not in text and "760" not in text and "99" not in text
+def _no_codes(text: str) -> bool:
+    """No SKU code, no minimum order, no 'Rs' sentence from the description."""
+    return ("SKU" not in text and "Min order" not in text and "Minimum order" not in text and "Rs " not in text
+            and not any(f"{sku}{k}" in text for _, _, sku in CATS for k in range(3)))
 
 
-def test_facts_use_site_specs_and_never_prices():
+def test_facts_use_site_specs_price_and_premium():
     _setup()
     with db.connect() as c:
         p = dict(c.execute("SELECT * FROM products WHERE sku='PN10'").fetchone())
@@ -48,15 +55,27 @@ def test_facts_use_site_specs_and_never_prices():
     assert ("Width", "26 mm") in f["specs"] and f["format"] == "18650"
     assert autovideo.size_line(f) == "Width 26 mm · Thickness 0.15 mm"
     assert "H-type strip (2P)" in autovideo.spec_line(f)
-    assert autovideo.code_line(f) == "SKU PN10 · Min order 10 pcs"
-    assert all(_no_price(x) for x in (autovideo.size_line(f), autovideo.spec_line(f), f["use"]))
+    assert f["price"] == "₹760 / kg" and not f["premium"]      # the unit the site's price sentence names
+    slide = autovideo.product_slide(f)
+    assert slide["lines"][0] == f["short"] and slide["price"] == "₹760 / kg" and _no_codes(json.dumps(slide))
+    with db.connect() as c:
+        k = dict(c.execute("SELECT * FROM products WHERE sku='PKT10'").fetchone())
+    fk = autovideo.facts(k)
+    assert fk["premium"] and fk["short"] == "Kapton Tape - 25mmX33mtr" and fk["price"] == "₹99 / pc"
+    assert autovideo.is_premium({"name": "Epoxy sheet", "category": "Epoxy Premium"})
+    assert not autovideo.is_premium({"name": "Premiumish wire", "category": "Wire"})
+    db.set_setting("auto_premium_words", "premium, pure")
+    assert autovideo.is_premium({"name": "Nickel Strip Pure 1P", "category": "Nickel Strip Pure"})
+    assert autovideo.rupees(183.28) == "₹183.28" and autovideo.rupees(4350) == "₹4,350"
+    assert autovideo.rupees(120000) == "₹1,20,000" and autovideo.rupees(69.6) == "₹69.60"
+    assert autovideo.price_text({"min_rate": None}) == "" and autovideo.price_text({"min_rate": 0}) == ""
     assert autovideo.nice_name("CELL HOLDER 18650 (1X2)") == "Cell Holder 18650 (1X2)"
     assert autovideo.tidy_size("502*338*2MM") == "502 x 338 x 2 mm"
     assert autovideo.tidy_size("48mmX50mtr") == "48 mm x 50 m"
     assert "(" not in autovideo.clip("Nickel Strip Pure 2P(Honey Comb) Zig Zag", 26)
 
 
-def test_every_kind_is_under_30_seconds_with_no_prices():
+def test_every_kind_is_under_30_seconds_with_site_prices_and_no_codes():
     _setup()
     for kind in autovideo.KINDS:
         for seed in range(6):
@@ -65,8 +84,18 @@ def test_every_kind_is_under_30_seconds_with_no_prices():
             n = len(p["slides"])
             assert n * p["per"] + 2 <= 28 and p["per"] in nonai.PER_CHOICES
             assert 2 <= len(p["product_ids"]) <= 4 and len(set(p["product_ids"])) == len(p["product_ids"])
-            text = json.dumps(p["slides"]) + p["title"] + p["description"] + " ".join(p["tags"])
-            assert _no_price(text), text
+            text = json.dumps(p["slides"], ensure_ascii=False) + p["title"] + p["description"] + " ".join(p["tags"])
+            assert _no_codes(text), text
+            assert not any(i.startswith("np") for i in p["product_ids"])     # no price on the site: never used
+            prices = [s["price"] for s in p["slides"] if s.get("price")]
+            assert len(prices) == len(p["product_ids"]) and set(prices) <= {"₹99 / pc", "₹760 / kg"}
+            for s in p["slides"]:
+                if s.get("price"):
+                    assert s["premium"] == ("(Premium)" in s["lines"][0] or s["id"] in
+                                            {f"p0-{i}" for i, c in enumerate(CATS) if "Premium" in c[0]})
+            import re
+            words = " ".join(" ".join(s["lines"]) for s in p["slides"]) + " " + p["title"] + " " + p["description"]
+            assert not re.search(r"\b\d+\s+(?:more\s+)?(?:battery\s+)?(?:pack\s+)?parts?\b", words, re.I), words
             assert p["title"].endswith("#Shorts") and len(p["title"]) <= 100
             assert p["tags"][0] == "Shorts" and 15 <= len(p["tags"]) <= 25
             if p["kind"] == "cross":   # parts from different categories, in pack-building order
@@ -105,6 +134,7 @@ def test_plan_keeps_five_ahead_on_slots_with_kinds_and_no_repeats():
 
 def test_run_now_makes_video_waits_for_approve_then_schedules(monkeypatch):
     _setup(n_copies=2)
+    db.set_setting("auto_post", False)      # approve-first mode
     made = []
 
     async def fake_make(vid):
@@ -250,3 +280,118 @@ def test_language_script_keeps_lines_and_drops_prices(monkeypatch):
     assert out["slides"][0]["lines"][:2] == ["निकल स्ट्रिप", "8 mm"] and out["slides"][0]["lines"][2] == ""
     assert "500" not in out["slides"][0]["say"]
     assert out["slides"][1]["lines"] == ["Holder", "", ""]          # missing answer: keep the English line
+
+
+def _client():
+    client = TestClient(__import__("agent.web", fromlist=["app"]).app)
+    client.post("/login", data={"password": "abcdefghij"})
+    return client
+
+
+def _make_ready(vid, note=""):
+    video.ad_path(vid).parent.mkdir(parents=True, exist_ok=True)
+    video.ad_path(vid).write_bytes(b"mp4")
+    video.update(vid, status="ready", ad_status="done", error=note)
+
+
+def _planned_id():
+    with db.connect() as c:
+        return c.execute("SELECT id FROM auto_plan WHERE status='planned' ORDER BY slot_at LIMIT 1").fetchone()["id"]
+
+
+def test_auto_post_schedules_made_video_by_itself_within_daily_cap(monkeypatch):
+    _setup(n_copies=3)
+    autovideo.top_up()
+    assert autovideo.auto_posting()            # the default now (21 Dec 2026)
+    db.set_setting("auto_daily_cap", 1)
+
+    async def noop(vid):       # the video is already made below; make() then schedules it
+        return None
+    monkeypatch.setattr(nonai, "make", noop)
+    for _ in range(3):
+        pid = _planned_id()
+        vid = autovideo.start(pid)
+        _make_ready(vid)
+        asyncio.run(autovideo.make(pid, vid))
+    with db.connect() as c:
+        posts = [dict(r) for r in c.execute("SELECT * FROM video_posts WHERE status='scheduled' ORDER BY post_at")]
+    assert len(posts) == 3
+    days = [datetime.fromisoformat(p["post_at"]).astimezone(config.TZ).date() for p in posts]
+    assert len(set(days)) == 3                  # 1 a day: each on its own day
+    assert autovideo.waiting_ok() == []
+
+
+def test_held_video_with_missing_picture_is_not_posted_and_pause_unschedules(monkeypatch):
+    _setup(n_copies=2)
+    autovideo.top_up()
+
+    async def noop(vid):
+        return None
+    monkeypatch.setattr(nonai, "make", noop)
+    pid = _planned_id()
+    vid = autovideo.start(pid)
+    _make_ready(vid, "1 picture(s) could not be loaded and were left out.")
+    asyncio.run(autovideo.make(pid, vid))
+    w = autovideo.waiting_ok()
+    assert [x["video_id"] for x in w] == [vid] and "could not be loaded" in w[0]["hold"]
+    assert autovideo.schedule_waiting() == 0     # held: only his Approve posts it
+    pid2 = _planned_id()
+    vid2 = autovideo.start(pid2)
+    _make_ready(vid2)
+    asyncio.run(autovideo.make(pid2, vid2))
+    with db.connect() as c:
+        assert c.execute("SELECT status FROM video_posts WHERE video_id=?", (vid2,)).fetchone()["status"] == "scheduled"
+    r = _client().post("/videos/auto/posting", data={"mode": "auto", "paused": "1", "daily_cap": "4",
+                                                     "premium_words": "premium", "back_to": "/videos/schedule#posting"},
+                       follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/videos/schedule")
+    with db.connect() as c:
+        assert c.execute("SELECT status FROM video_posts WHERE video_id=?", (vid2,)).fetchone()["status"] == "cancelled"
+    assert not autovideo.auto_posting()
+    autovideo.save_posting(True, False, 4)
+    assert autovideo.schedule_waiting() == 1     # un-paused: it goes back on the schedule (the held one stays)
+
+
+def test_product_that_lost_its_price_is_replanned_before_making():
+    _setup(n_copies=2)
+    autovideo.top_up()
+    pid = _planned_id()
+    first = json.loads(autovideo._row(pid)["product_ids"])[0]
+    with db.connect() as c:
+        c.execute("UPDATE products SET min_rate=NULL WHERE id=?", (first,))
+    autovideo.start(pid)
+    assert first not in json.loads(autovideo._row(pid)["product_ids"])
+
+
+def test_change_type_and_language_of_one_planned_video_from_schedule_page():
+    _setup(n_copies=2)
+    autovideo.top_up()
+    pid = _planned_id()
+    client = _client()
+    page = client.get("/videos/schedule")
+    assert page.status_code == 200 and "Auto videos" in page.text and f'/videos/auto/{pid}/change' in page.text
+    assert "Auto-post" in page.text
+    r = client.post(f"/videos/auto/{pid}/change", data={"kind": "compare", "lang": "ta", "back_to": "/videos/schedule"},
+                    follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/videos/schedule")
+    row = autovideo._row(pid)
+    assert row["lang"] == "ta" and row["kind"] in ("compare", "showcase")
+    before = row["product_ids"]
+    autovideo.change(pid, row["kind"], "hi")     # language only: same products
+    assert autovideo._row(pid)["lang"] == "hi" and autovideo._row(pid)["product_ids"] == before
+    assert "Auto videos: posting" in client.get("/videos/auto").text
+
+
+def test_price_tag_and_premium_header_are_drawn(tmp_path):
+    from PIL import Image
+    from agent import slideshow
+    pic = tmp_path / "p.jpg"
+    Image.new("RGB", (600, 600), (200, 120, 40)).save(pic)
+    plain = slideshow.detail_card(["Kapton Tape", "Size 25 mm x 33 m", "Polyimide film tape"])
+    tagged = slideshow.detail_card(["Kapton Tape", "Size 25 mm x 33 m", "Polyimide film tape"], "en", "₹183.28 / pc", True)
+    assert len(tagged) == len(plain) + 2
+    assert tagged[0].y < 200 and all(p.y + p.image.height <= slideshow.MID_H for p in tagged)
+    job = {"slides": [{"path": str(pic), "lines": ["Kapton Tape", "Size 25 mm", ""], "price": "₹183.28 / pc",
+                       "premium": True}], "per": 5, "lang": "hi"}
+    frame = slideshow.still(job, 3.0)
+    assert frame.size == (slideshow.W, slideshow.H)

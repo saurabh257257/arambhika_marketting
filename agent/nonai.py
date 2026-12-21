@@ -125,6 +125,10 @@ def create(title: str, description: str, hashtags: str, slides: list[dict], uplo
             item = {"kind": "product", "id": str(s["id"]).strip(), "lines": lines}
             if isinstance(s.get("pic"), int) and s["pic"] > 0:
                 item["pic"] = s["pic"]      # which of the product's site pictures (0 = main one)
+            if str(s.get("price") or "").strip():   # auto videos: the website's price, drawn as a price tag
+                item["price"] = " ".join(str(s["price"]).split())[:24]
+            if s.get("premium"):
+                item["premium"] = True      # PREMIUM header on this picture
             plan.append(item)
             product_ids.append(str(s["id"]).strip())
         elif s.get("kind") == "upload" and isinstance(s.get("index"), int) and 0 <= s["index"] < len(uploads):
@@ -224,7 +228,8 @@ async def make(vid: int) -> None:
                 else:
                     f = d / f"up{p['index'] + 1}.jpg"
                 if f.exists():
-                    slides.append({"path": str(f), "lines": p["lines"]})
+                    slides.append({"path": str(f), "lines": p["lines"], "price": p.get("price") or "",
+                                   "premium": bool(p.get("premium"))})
                     names.append(f.name)
                 else:
                     missing += 1

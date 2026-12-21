@@ -1,21 +1,5 @@
 {% extends "base.html" %}{% block title %}Auto Non-AI · Arambhika{% endblock %}{% block body %}
-<style>
-.plan{display:grid;gap:10px}
-.pitem{border:1px solid var(--line);border-radius:10px;padding:12px;background:#fff;display:grid;gap:8px}
-.pitem .head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center}
-.pitem .when{font-weight:600}
-.prods{display:flex;gap:8px;flex-wrap:wrap}
-.prod{display:flex;gap:6px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:4px 8px 4px 4px;max-width:260px;background:#fafafa}
-.prod img{width:40px;height:40px;object-fit:contain;background:#f3f4f6;border-radius:6px}
-.prod span{font-size:12px;line-height:1.25}
-.kind{display:inline-block;white-space:nowrap;border-radius:20px;padding:2px 10px;font-size:12px;font-weight:600;background:#e8f0f8;color:#2b5f8e}
-.kind.cross{background:#e9f7ef;color:#1e7a45}
-.kind.compare{background:#fdf1e3;color:#a35a00}
-.kind.lang{background:#fde8f3;color:#a3135f}
-.hist td{vertical-align:top;padding:6px 8px;border-bottom:1px solid var(--line);font-size:13px}
-.slotrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.slotrow select{width:auto}
-</style>
+{% set back_to = "/videos/auto" %}{% include "_auto_style.html" %}
 
 <div class="row between"><h1>Auto Non-AI videos</h1>
   <span class="row">
@@ -24,38 +8,14 @@
   </span>
 </div>
 <p class="muted small">
-  {% if auto.on %}<b>On.</b> Every day from {{ auto.make_time }} IST the videos planned for today are made on our server (no AI, no cost, under 30 s each) and put in the <a href="/videos/library?kind=nonai">Library</a>.
+  {% if auto.paused %}<b class="held">Paused.</b> Nothing is made or posted by itself. Un-pause under <a href="#posting">posting</a>.
+  {% elif auto.on %}<b>On.</b> Every day from {{ auto.make_time }} IST the videos planned for today are made on our server (under 30 s each) and put in the <a href="/videos/library?kind=nonai">Library</a>.
   {% else %}<b>Off.</b> Nothing is made by itself; <b>Run now</b> still makes the next one.{% endif %}
-  Nothing goes to YouTube until you press <b>Approve</b>. Then it posts at its time. All times are IST.
-  <b>Run now</b> makes the next planned video at once. Products are taken from arambhika.com ({{ auto.products }} with pictures), without prices.
+  {% if auto.auto_post %}Made videos go on the YouTube schedule by themselves (at most {{ auto.daily_cap }} a day).{% else %}Nothing goes to YouTube until you press <b>Approve</b>. Then it posts at its time.{% endif %} All times are IST.
+  <b>Run now</b> makes the next planned video at once. Products are taken from arambhika.com ({{ auto.products }} with a price and pictures).
 </p>
 
-<section class="card">
-  <h2>Next {{ auto.next|length }} planned</h2>
-  {% if not auto.next %}<p class="muted">Nothing planned: no website products with pictures yet. Refresh products on Knowledge base > Products.</p>{% endif %}
-  <div class="plan">
-  {% for r in auto.next %}
-    <div class="pitem" id="p{{ r.id }}">
-      <div class="head">
-        <span><span class="when">{{ r.slot_at|local }}</span> &nbsp;<span class="kind {{ r.kind }}">{{ r.kind_label }}</span>
-          <span class="kind lang">{{ r.lang_name }}</span>
-          <span class="muted small">· {{ r.products|length }} products · {{ r.seconds }} s · music: {{ r.music_label }}</span></span>
-        <span class="row">
-          <form method="post" action="/videos/auto/{{ r.id }}/replan"><button class="small">Other products</button></form>
-          <form method="post" action="/videos/auto/{{ r.id }}/skip"><button class="small">Skip</button></form>
-        </span>
-      </div>
-      <div><b>{{ r.title }}</b></div>
-      <div class="prods">{% for p in r.products %}<a class="prod" href="{{ p.link or '#' }}" target="_blank" rel="noopener">
-        {% if p.thumb %}<img src="{{ p.thumb }}" alt="" loading="lazy">{% endif %}<span>{{ p.name }}<br><span class="muted">{{ p.category }}</span></span></a>{% endfor %}</div>
-      <details><summary class="small">What each picture says</summary>
-        <ol class="small">{% for s in r.slides|fromjson %}<li><b>{{ s.lines[0] }}</b>{% for l in s.lines[1:] if l %} · {{ l }}{% endfor %}</li>{% endfor %}</ol>
-      </details>
-    </div>
-  {% endfor %}
-  </div>
-</section>
-
+{% include "_auto_plan.html" %}
 <section class="card" id="history">
   <h2>History</h2>
   {% if not auto.history %}<p class="muted">No auto videos made yet. Press <b>Run now</b> to make the first one.</p>{% else %}
@@ -71,7 +31,7 @@
       {% elif r.post and r.post.status == 'scheduled' %}Approved · posts {{ r.post.post_at|local }}
       {% elif r.post and r.post.status == 'failed' %}<span class="error">Post failed</span><br><span class="muted small">{{ r.post.result[:160] }}</span>
       {% elif r.vstatus == 'rejected' or not r.vstatus %}<span class="muted">Removed</span>
-      {% elif r.waiting %}<b>Waiting for your OK</b>
+      {% elif r.waiting %}<b>Waiting for your OK</b>{% if r.hold %}<br><span class="held small">{{ r.hold }}</span>{% endif %}
         <form method="post" action="/videos/{{ r.video_id }}/approve"><input type="hidden" name="back_to" value="/videos/auto#history"><button class="small primary">Approve</button></form>
       {% else %}{{ r.vstatus }}{% endif %}
     </td>
@@ -80,30 +40,6 @@
   </tbody></table>{% endif %}
 </section>
 
-<form class="card vform" method="post" action="/videos/auto/settings" id="settings">
-  <h2>Settings</h2>
-  <label style="flex-direction:row;align-items:center;gap:8px;justify-content:flex-start"><input type="checkbox" name="on" value="1" {{ 'checked' if auto.on }} style="width:auto;margin:0"> Make the videos every day by themselves</label>
-  <label>Post times, IST (comma between them, one video each)
-    <input name="slots" value="{{ auto.slots }}"></label>
-  <div>
-    <label>Video type and language for each post time</label>
-    {% for t, kind, lg in auto.slot_kinds %}<div class="slotrow"><span style="min-width:60px">{{ t }}</span>
-      <select name="kinds">{% for k, name in auto.kind_names.items() %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ name }}</option>{% endfor %}</select>
-      <select name="langs">{% for l in auto.langs %}<option value="{{ l.code }}" {{ 'selected' if l.code == lg }}>{{ l.name }}</option>{% endfor %}
-        <option value="{{ auto.rotate }}" {{ 'selected' if lg == auto.rotate }}>Rotate regional (new one each day)</option></select></div>{% endfor %}
-    <ul class="muted small">{% for k, name in auto.kind_names.items() %}<li><b>{{ name }}</b>: {{ auto.kind_help[k] }}</li>{% endfor %}</ul>
-  </div>
-  <div>
-    <label>Languages for "Rotate regional", in this order</label>
-    <div class="slotrow">{% for l in auto.langs if l.code != 'en' %}<label style="flex-direction:row;align-items:center;gap:4px"><input type="checkbox" name="regional" value="{{ l.code }}" {{ 'checked' if l.code in auto.regional }} style="width:auto;margin:0"> {{ l.name }}</label>{% endfor %}</div>
-    <p class="muted small">Each video gets a voice-over and on-screen text in its language; product names, sizes and specs stay in English. No prices.</p>
-  </div>
-  <div class="two">
-    <label>Make today's videos from (IST) <input type="time" name="make_time" value="{{ auto.make_time }}"></label>
-    <label>Don't repeat a product for (days) <input type="number" name="cooldown" min="0" max="30" value="{{ auto.cooldown }}"></label>
-    <label>Stop making new ones when this many wait for your OK <input type="number" name="max_waiting" min="1" max="40" value="{{ auto.max_waiting }}"></label>
-  </div>
-  <p class="muted small">Changing post times or types plans the waiting videos again. YouTube allows 100 uploads a day through our connection, so 4 a day is far below the limit.</p>
-  <button class="primary">Save</button>
-</form>
+{% include "_auto_posting.html" %}
+{% include "_auto_settings.html" %}
 {% endblock %}
