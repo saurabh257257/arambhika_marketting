@@ -1109,6 +1109,8 @@ def post_time(slot_at: str) -> datetime:
     soon = db.now() + timedelta(minutes=10)
     if want >= soon and ok(want):
         return want
+    if want < soon and want.astimezone(config.TZ).date() == soon.astimezone(config.TZ).date() and ok(soon):
+        return soon   # made a little late for its slot today: post in 10 minutes rather than push the plan on
     for t in _slot_times(max(soon, want), 60):
         if ok(t):
             return t
