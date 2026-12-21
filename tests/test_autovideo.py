@@ -492,3 +492,25 @@ def test_schedule_page_shows_reconnect_for_watch_time(monkeypatch):
     assert "Reconnect YouTube (for watch time)" in page.text and 'id="reconnect"' in page.text
     assert "yt-analytics.readonly" in page.text      # the sign-in link asks for the new right
     assert "/videos/schedule#reconnect" in _client().get("/videos/auto").text
+
+
+def test_run_now_box_uses_chosen_type_language_and_save_only(monkeypatch):
+    _setup(n_copies=2)
+
+    async def noop(vid):
+        return None
+    monkeypatch.setattr(nonai, "make", noop)
+    monkeypatch.setattr(autovideo, "_spawn", lambda pid, vid: None)
+    client = _client()
+    page = client.get("/videos/auto")
+    assert "Make a video now" in page.text and "Save only" in page.text
+    nxt = autovideo.next_planned()
+    r = client.post("/videos/auto/run", data={"kind": "compare", "lang": "gu", "post": "save"}, follow_redirects=False)
+    assert r.status_code == 303 and "Approve" in r.headers["location"].replace("%20", " ")
+    row = autovideo._row(nxt["id"])
+    assert row["lang"] == "gu" and row["kind"] in ("compare", "showcase") and row["status"] == "making"
+    _make_ready(row["video_id"])
+    asyncio.run(autovideo.make(nxt["id"], row["video_id"]))
+    w = autovideo.waiting_ok()
+    assert [x["video_id"] for x in w] == [row["video_id"]] and w[0]["hold"] == autovideo.SAVE_ONLY
+    assert autovideo.schedule_waiting() == 0     # auto-post leaves a Save only video alone
