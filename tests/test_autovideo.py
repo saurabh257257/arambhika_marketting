@@ -26,6 +26,7 @@ def _setup(n_copies: int = 1):
     autovideo.init()
     db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
     db.set_setting("auto_clean_21dec", True)     # the one-time clean has its own test
+    db.set_setting("auto_cellfmt_fix", True)
     with db.connect() as c:
         for k in range(n_copies):
             for i, (cat, name, sku) in enumerate(CATS):
@@ -581,3 +582,11 @@ def test_coming_up_lists_made_and_scheduled_videos_with_their_state(monkeypatch)
     assert any(r["state"][0] == "planned" for r in v["next"])
     page = _client().get("/videos/auto")
     assert "posts on YouTube" in page.text and "by itself" in page.text
+
+
+def test_cell_format_follows_the_product_name():
+    f = autovideo.facts({"id": "x", "name": "Nickel Strip Pure 2P(21700) 36.5*0.15 mm Fuse Type CD 22.5",
+                         "category": "Nickel Strip Pure", "min_rate": 4600, "images": "[]",
+                         "description": "Nickel Strip Pure 2P(32650) 36.5x0.15 mm Fuse Type CD 22.5 Type: H-type strip (2P) "
+                                        "Cell format: 32650 Width: 36.5 mm Thickness: 0.15 mm Rs 4600 per KG."})
+    assert ("Cell format", "21700") in f["specs"] and "32650" not in autovideo.spec_line(f)
