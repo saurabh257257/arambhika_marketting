@@ -79,6 +79,8 @@ def init() -> None:
             c.execute("UPDATE auto_plan SET status='skipped', note='Planned again with languages' WHERE status='planned'")
         if "hold" not in cols:   # 21 Dec 2026: why a made video was not put on the schedule by itself
             c.execute("ALTER TABLE auto_plan ADD COLUMN hold TEXT DEFAULT ''")
+        if "opening" not in cols:   # 21 Dec 2026: how the first 2 seconds start (compared in the results report)
+            c.execute("ALTER TABLE auto_plan ADD COLUMN opening TEXT DEFAULT ''")
         if not db.get_setting("auto_v3_done"):   # plans made before prices and the premium header: plan again
             c.execute("UPDATE auto_plan SET status='skipped', note='Planned again with prices' WHERE status='planned'")
     if not db.get_setting("auto_v3_done"):
@@ -476,32 +478,52 @@ def pick(kind: str, rng: random.Random, used: set[str]) -> list[dict]:
     return out
 
 
+TARGET_SECONDS = 20     # 21 Dec 2026: aim for 15-20 s Shorts (watched to the end more often); 30 s stays the hard limit
+
+
 def per_for(n_slides: int) -> int:
-    fits = [x for x in nonai.PER_CHOICES if n_slides * x + slideshow.END_SECONDS <= MAX_SECONDS_USED]
-    return max(fits) if fits else min(nonai.PER_CHOICES)
+    """Seconds per picture: the longest that keeps the video at TARGET_SECONDS, else under the 30 s rule."""
+    for limit in (TARGET_SECONDS, MAX_SECONDS_USED):
+        fits = [x for x in nonai.PER_CHOICES if n_slides * x + slideshow.END_SECONDS <= limit]
+        if fits:
+            return max(fits)
+    return min(nonai.PER_CHOICES)
 
 
-def build_slides(kind: str, fs: list[dict], rng: random.Random) -> list[dict]:
+OPENINGS = {   # the first 2 seconds; rotated so the results report can compare them
+    "product": "Straight to the first product (its name and price)",
+    "question": "A short question to the buyer",
+    "benefit": "One big benefit line",
+}
+OPENINGS_FOR = {"showcase": ("product", "question", "benefit"), "cross": ("question", "benefit", "product"),
+                "compare": ("question", "product")}
+QUESTIONS = {"showcase": ["Building a battery pack?", "Parts with size and price", "Straight from Arambhika"],
+             "cross": ["Building a battery pack?", "Complete battery pack parts", "All from one supplier"],
+             "compare": ["Which {label} do you need?", "Sizes side by side", "{use}"]}
+BENEFITS = {"showcase": ["Battery parts with price", "Size · Specs · Price", "Order on WhatsApp"],
+            "cross": ["Build your pack with these", "Parts that go together", "Order them together"],
+            "compare": ["Pick the right {label}", "Sizes side by side", "{use}"]}
+
+
+def build_slides(kind: str, fs: list[dict], rng: random.Random, opening: str = "") -> list[dict]:
     """The slide plan for nonai.create: one picture per product with its name, technical details and price.
-    "Buy together" and "compare" get an opening and (buy together) a closing picture without a price.
+    opening (the first 2 seconds): "product" starts on the first product, "question" / "benefit" start with a
+    short card on the first product's picture. "Buy together" also ends on a closing picture.
     Nothing says how many parts there are (a battery pack uses many more than one video shows)."""
+    opening = opening if opening in OPENINGS_FOR.get(kind, ()) else OPENINGS_FOR.get(kind, ("product",))[0]
+    vals = {"label": fs[0]["label"], "use": fs[0]["use"]}
     out: list[dict] = []
-    if kind == "showcase":
-        return [product_slide(f) for f in fs]
+    if opening in ("question", "benefit"):
+        lines = [x.format(**vals) for x in (QUESTIONS if opening == "question" else BENEFITS)[kind]]
+        if kind == "cross" and opening == "benefit" and rng.random() < 0.5:
+            lines[1] = clip(", ".join(dict.fromkeys(f["label"] for f in fs)), 58)
+        out.append({"kind": "product", "id": fs[0]["id"], "pic": 0, "lines": lines})
+    pic = (lambda f: 1 if f["pics"] > 1 else 0) if kind == "cross" and out else (lambda f: 0)
+    out += [product_slide(f, pic(f)) for f in fs]
     if kind == "cross":
-        intro = rng.choice([["Building a battery pack?", "Complete battery pack parts", "All from one supplier"],
-                            ["Parts that go together", "Build your pack with these", "Order them together"],
-                            ["Your next battery pack", clip(", ".join(dict.fromkeys(f["label"] for f in fs)), 58),
-                             "Build your pack with these"]])
-        out.append({"kind": "product", "id": fs[0]["id"], "pic": 0, "lines": intro})
-        out += [product_slide(f, 1 if f["pics"] > 1 else 0) for f in fs]
         out.append({"kind": "product", "id": fs[-1]["id"], "pic": 0,
                     "lines": ["And many more parts", "Ask on WhatsApp", "Send us your parts list"]})
-        return out
-    # compare
-    out.append({"kind": "product", "id": fs[0]["id"], "pic": 0,
-                "lines": [f"Which {fs[0]['label']} do you need?", "Sizes side by side", fs[0]["use"]]})
-    return out + [product_slide(f) for f in fs]
+    return out
 
 
 # ---------- titles, description, hashtags ----------
@@ -598,11 +620,32 @@ def lang_for(at: datetime) -> str:
     return lang.valid(code)
 
 
+def _least_used(column: str, options: list[str], rng: random.Random) -> str:
+    """The option used least in the last 20 plans (ties at random): even variety, so results can be compared."""
+    with db.connect() as c:
+        recent = [r[0] for r in c.execute(f"SELECT {column} FROM auto_plan WHERE status!='skipped' "
+                                          "ORDER BY id DESC LIMIT 20")]
+    counts = {o: recent.count(o) for o in options}
+    low = min(counts.values())
+    return rng.choice([o for o in options if counts[o] == low])
+
+
+def _preferred(setting: str, options: list[str], rng: random.Random) -> str:
+    """A suggestion he accepted (results report): that choice 60% of the time, the rest stays varied."""
+    pref = str(db.get_setting(setting) or "")
+    return pref if pref in options and rng.random() < 0.6 else ""
+
+
 def _music(rng: random.Random, avoid: str) -> str:
-    """Only the catchy, beat-driven tracks (21 Dec 2026), never the same one twice in a row."""
+    """Only the catchy, beat-driven tracks (21 Dec 2026), never the same one twice in a row, the least used first."""
     pool = [k for k in nonai.CATCHY if nonai.track_path(k)] or [k for k, _, _ in nonai.TRACKS]
     keys = [k for k in pool if k != avoid] or pool
-    return rng.choice(keys)
+    return _preferred("auto_music_pref", keys, rng) or _least_used("music", keys, rng)
+
+
+def _opening(kind: str, rng: random.Random) -> str:
+    options = list(OPENINGS_FOR.get(kind, ("product",)))
+    return _preferred("auto_opening_pref", options, rng) or _least_used("opening", options, rng)
 
 
 def plan_one(kind: str, at: datetime, rng: random.Random | None = None, used: set[str] | None = None,
@@ -617,9 +660,11 @@ def plan_one(kind: str, at: datetime, rng: random.Random | None = None, used: se
     if kind == "compare" and len({p.get("category") for p in chosen}) != 1:
         kind = "showcase"
     fs = [facts(p) for p in chosen]
-    slides = build_slides(kind, fs, rng)
+    opening = _opening(kind, rng)
+    slides = build_slides(kind, fs, rng, opening)
     title, description, tags = write_details(kind, fs, rng)
     return {"kind": kind, "product_ids": [f["id"] for f in fs], "slides": slides, "per": per_for(len(slides)),
+            "opening": opening,
             "title": title, "description": description, "tags": tags, "music": _music(rng, last_music),
             "slot_at": db.iso(at.astimezone(timezone.utc)), "lang": lang.valid(language) if language else lang_for(at)}
 
@@ -628,9 +673,10 @@ def _insert(p: dict) -> int:
     with db.connect() as c:
         return c.execute(
             "INSERT INTO auto_plan(kind,product_ids,slides,per,title,description,tags,music,slot_at,status,created_at,"
-            "lang) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "lang,opening) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (p["kind"], json.dumps(p["product_ids"]), json.dumps(p["slides"]), p["per"], p["title"], p["description"],
-             json.dumps(p["tags"]), p["music"], p["slot_at"], "planned", db.iso(), p.get("lang") or "en")).lastrowid
+             json.dumps(p["tags"]), p["music"], p["slot_at"], "planned", db.iso(), p.get("lang") or "en",
+             p.get("opening") or "")).lastrowid
 
 
 def top_up() -> int:
@@ -671,9 +717,9 @@ def replan(plan_id: int, kind: str = "", language: str = "") -> None:
         raise ValueError("No other products to choose from")
     with db.connect() as c:
         c.execute("UPDATE auto_plan SET kind=?,product_ids=?,slides=?,per=?,title=?,description=?,tags=?,music=?,"
-                  "lang=? WHERE id=?", (p["kind"], json.dumps(p["product_ids"]), json.dumps(p["slides"]), p["per"],
-                                        p["title"], p["description"], json.dumps(p["tags"]), p["music"], p["lang"],
-                                        plan_id))
+                  "lang=?,opening=? WHERE id=?", (p["kind"], json.dumps(p["product_ids"]), json.dumps(p["slides"]),
+                                                  p["per"], p["title"], p["description"], json.dumps(p["tags"]),
+                                                  p["music"], p["lang"], p["opening"], plan_id))
 
 
 def change(plan_id: int, kind: str, language: str) -> None:
@@ -745,7 +791,8 @@ def start(plan_id: int) -> int:
             raise ValueError(f"Skipped: {why}")
         r = _row(plan_id)
     vid = nonai.create(r["title"], r["description"], ",".join(json.loads(r["tags"])), json.loads(r["slides"]), [],
-                       r["music"], int(r["per"]), language=r["lang"] or "en", voice=True)
+                       r["music"], int(r["per"]), language=r["lang"] or "en", voice=True, hook=True,
+                       target=TARGET_SECONDS + 2)
     with db.connect() as c:
         c.execute("UPDATE auto_plan SET status='making', video_id=?, hold='' WHERE id=?", (vid, plan_id))
     return vid
@@ -1063,6 +1110,7 @@ def view() -> dict[str, Any]:
         r["kind_label"] = KINDS.get(r["kind"], r["kind"])
         r["music_label"] = track_names.get(r["music"], r["music"])
         r["lang_name"] = lang.name(r.get("lang") or "en")
+        r["opening_label"] = (r.get("opening") or "").capitalize()
         r["seconds"] = len(json.loads(r["slides"])) * int(r["per"]) + int(slideshow.END_SECONDS)
         r["post"] = posts.get(r.get("video_id"))
         slides = json.loads(r["slides"])

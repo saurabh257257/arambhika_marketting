@@ -7,7 +7,7 @@
       <div class="head">
         <span><span class="when">{{ r.slot_at|local }}</span> &nbsp;<span class="kind {{ r.kind }}">{{ r.kind_label }}</span>
           <span class="kind lang">{{ r.lang_name }}</span>
-          <span class="muted small">· {{ r.products|length }} products · {{ r.seconds }} s · music: {{ r.music_label }}</span></span>
+          <span class="muted small">{% if r.opening_label %}· opens: {{ r.opening_label }} {% endif %}· {{ r.products|length }} products · {{ r.seconds }} s · music: {{ r.music_label }}</span></span>
         <span class="row">
           <form method="post" action="/videos/auto/{{ r.id }}/change" class="row">
             <input type="hidden" name="back_to" value="{{ back_to }}#p{{ r.id }}">

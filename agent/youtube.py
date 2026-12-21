@@ -72,6 +72,34 @@ async def stats(video_ids: list[str]) -> dict[str, dict]:
     return {v["id"]: v.get("statistics", {}) for v in data.get("items", [])}
 
 
+ANALYTICS = "https://youtubeanalytics.googleapis.com/v2/reports"
+
+
+async def watch_time(video_ids: list[str], start: str, end: str) -> dict[str, dict]:
+    """YouTube Analytics: average view seconds and percent watched per video, between two dates (YYYY-MM-DD).
+    Needs the yt-analytics.readonly sign-in right (raises PermissionError without it)."""
+    if not video_ids:
+        return {}
+    out: dict[str, dict] = {}
+    async with httpx.AsyncClient(timeout=30) as client:
+        for i in range(0, len(video_ids), 50):
+            r = await client.get(ANALYTICS, params={
+                "ids": "channel==MINE", "startDate": start, "endDate": end, "dimensions": "video",
+                "metrics": "views,averageViewDuration,averageViewPercentage",
+                "filters": "video==" + ",".join(video_ids[i:i + 50]), "maxResults": 50}, headers=await _headers())
+            if r.status_code == 403:
+                raise PermissionError("Reconnect YouTube once to allow watch time (Analytics)")
+            data = r.json()
+            if r.status_code >= 400:
+                raise RuntimeError(data.get("error", {}).get("message", r.text[:200]))
+            names = [h["name"] for h in data.get("columnHeaders", [])]
+            for row in data.get("rows", []) or []:
+                d = dict(zip(names, row))
+                out[d["video"]] = {"avg_view_s": float(d.get("averageViewDuration") or 0),
+                                   "avg_view_pct": float(d.get("averageViewPercentage") or 0)}
+    return out
+
+
 async def comments(video_id: str, limit: int = 20) -> list[dict]:
     async with httpx.AsyncClient(timeout=20) as client:
         r = await client.get(f"{API}/commentThreads", params={
@@ -100,7 +128,8 @@ async def reply(parent_id: str, text: str) -> None:
 
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
           "https://www.googleapis.com/auth/youtube.readonly",
-          "https://www.googleapis.com/auth/youtube.force-ssl"]
+          "https://www.googleapis.com/auth/youtube.force-ssl",
+          "https://www.googleapis.com/auth/yt-analytics.readonly"]   # watch time for the results report
 # The OAuth client is a Desktop client, so Google only allows a localhost address to come back to. The page
 # there does not load; the person copies that address from the browser bar and pastes it on the dashboard.
 REDIRECT = "http://localhost"
@@ -178,6 +207,7 @@ async def status(force: bool = False) -> dict:
         out["can_upload"] = has("youtube.upload") or has("/auth/youtube")
         out["can_read"] = has("youtube.readonly") or has("youtube.force-ssl") or has("/auth/youtube")
         out["can_reply"] = has("youtube.force-ssl") or has("/auth/youtube")
+        out["can_watch_time"] = has("yt-analytics.readonly")   # not a problem: only the watch-time column needs it
         if not out["can_upload"]:
             out["problems"].append("The YouTube sign-in can't upload videos.")
         if not out["can_read"]:

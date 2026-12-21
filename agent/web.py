@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import (auth, autovideo, lang, tts, brain, cardmaker, config, core, costs, db, faces, guard, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
+from . import (auth, autovideo, ytstats, lang, tts, brain, cardmaker, config, core, costs, db, faces, guard, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
                website, youtube, ytmeta, zoho)
 
 log = logging.getLogger("agent")
@@ -143,6 +143,7 @@ async def _video_loop() -> None:
             await video.daily_tick()
             await studio.run_due()
             await autovideo.tick()
+            await ytstats.daily()
             await jobs.tick()
             if n % 360 == 0 and config.is_set("YOUTUBE_REFRESH_TOKEN"):
                 await video.refresh_stats()
@@ -186,6 +187,7 @@ async def lifespan(app: FastAPI):
     video.load_saved_choices()   # presenter lists from the last run, so pages show them at once
     studio.init()
     autovideo.init()
+    ytstats.init()
     costs.init()
     studio.restart_cleanup()
     core.init()
@@ -1153,7 +1155,30 @@ async def video_library(request: Request, kind: str = ""):
 @app.get("/videos/auto", response_class=HTMLResponse)
 async def video_auto_page(request: Request):
     return render(request, "video_auto.html", auto=await asyncio.to_thread(autovideo.view),
-                  tracks=nonai.tracks())
+                  tracks=nonai.tracks(), results=await asyncio.to_thread(ytstats.report))
+
+
+@app.post("/videos/auto/results/refresh")
+async def video_auto_results_refresh():
+    if not config.is_set("YOUTUBE_REFRESH_TOKEN"):
+        return back("/videos/auto#results", "Connect YouTube on the Schedule page first")
+    try:
+        note = await ytstats.refresh()
+    except Exception as e:
+        return back("/videos/auto#results", f"Could not read YouTube numbers: {e}")
+    return back("/videos/auto#results", "YouTube numbers updated." + (f" {note}" if note else ""))
+
+
+@app.post("/videos/auto/suggestion")
+async def video_auto_suggestion(key: str = Form(...), action: str = Form("accept")):
+    if action == "dismiss":
+        ytstats.dismiss(key)
+        return back("/videos/auto#results", "Dismissed. It won't be suggested again.")
+    try:
+        msg = await asyncio.to_thread(ytstats.accept, key)
+    except ValueError as e:
+        return back("/videos/auto#results", str(e))
+    return back("/videos/auto#results", msg)
 
 
 @app.post("/videos/auto/run")
