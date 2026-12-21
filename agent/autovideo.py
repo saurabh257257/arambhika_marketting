@@ -9,10 +9,17 @@ How it runs:
   * the plan always holds the next 5 (or more) videos: type, products, title, music and the suggested post time
   * at auto_make_time (India time) the videos planned for today are made with the normal Non-AI maker
     (nonai.py + slideshow.py: Pillow + ffmpeg, no Claude, no HeyGen, no cost) and land in the Library
-  * nothing is posted until he presses Approve; Approve puts the video on the YouTube schedule at its slot
+  * 21 Dec 2026 (Saurabh: "can it be auto approved"): a made video goes on the YouTube schedule at its slot by
+    itself (setting auto_post; off = the old approve-first). A video with a missing picture or product data is
+    held for his OK instead. Pause (auto_paused) stops making and takes waiting auto posts off the schedule;
+    at most auto_daily_cap auto videos post a day.
   * "Run now" makes the next planned video at once
-Rules: no prices anywhere, never over 30 seconds, a product is not used again for auto_cooldown_days, product
-mix, order, music, moves and titles change every time, and no new videos while auto_max_waiting wait for his OK.
+Rules (21 Dec 2026): each product slide shows the product name, its technical details and its price, nothing else
+(no SKU, no minimum order). The price is the website's own price (products.min_rate from the product page), never
+written by us; a product without a price is never used. A product whose name or category has a "premium" word
+(setting auto_premium_words) gets a PREMIUM header. Never over 30 seconds, a product is not used again for
+auto_cooldown_days, product mix, order, music, moves and titles change every time. "Buy together" videos never
+say how many parts (a pack uses many more parts than one video can show).
 """
 from __future__ import annotations
 
@@ -34,9 +41,9 @@ KINDS = {
     "compare": "Compare sizes",
 }
 KIND_HELP = {
-    "showcase": "3 or 4 different products, each with its picture, size, specs, SKU and minimum order",
-    "cross": "3 or 4 parts from different categories that go into one battery pack (cross-sell)",
-    "compare": "2 to 4 sizes of the same kind of product side by side",
+    "showcase": "3 or 4 different products, each with its picture, name, technical details and price",
+    "cross": "Parts from different categories that go into one battery pack (cross-sell), with their prices",
+    "compare": "2 to 4 sizes of the same kind of product side by side, with their prices",
 }
 PLAN_AHEAD = 5           # the tab always shows at least the next 5 planned videos
 MAX_SECONDS_USED = 28    # slides + 2 s end card, safely under the 30 second rule
@@ -70,6 +77,12 @@ def init() -> None:
         if "lang" not in cols:   # 21 Dec 2026: language of each video (English or an Indian language)
             c.execute("ALTER TABLE auto_plan ADD COLUMN lang TEXT DEFAULT 'en'")
             c.execute("UPDATE auto_plan SET status='skipped', note='Planned again with languages' WHERE status='planned'")
+        if "hold" not in cols:   # 21 Dec 2026: why a made video was not put on the schedule by itself
+            c.execute("ALTER TABLE auto_plan ADD COLUMN hold TEXT DEFAULT ''")
+        if not db.get_setting("auto_v3_done"):   # plans made before prices and the premium header: plan again
+            c.execute("UPDATE auto_plan SET status='skipped', note='Planned again with prices' WHERE status='planned'")
+    if not db.get_setting("auto_v3_done"):
+        db.set_setting("auto_v3_done", True)
 
 
 # ---------- settings ----------
@@ -103,6 +116,33 @@ def lang_slots() -> list[str]:
 def regional() -> list[str]:
     return [c.strip().lower() for c in str(db.get_setting("auto_regional") or "").split(",")
             if c.strip().lower() in lang.LANGS and c.strip().lower() != "en"] or list(lang.REGIONAL)
+
+
+def premium_words() -> list[str]:
+    return [w.strip().lower() for w in str(db.get_setting("auto_premium_words") or "").split(",") if w.strip()]
+
+
+def is_premium(p: dict) -> bool:
+    """Premium = a premium word (default "premium") as a whole word in the product's name or category.
+    On arambhika.com the premium range is named like "Kapton Tape - 25mmX33mtr (Premium)" in "Tapes Premium"."""
+    text = f"{p.get('name') or ''} {p.get('category') or ''}"
+    return any(re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", text, re.I) for w in premium_words())
+
+
+def save_posting(auto_post: bool, paused: bool, daily_cap: int, premium: str | None = None) -> None:
+    """The posting switches (also on the Schedule page): auto-post or approve-first, pause, videos a day."""
+    was_paused = bool(db.get_setting("auto_paused"))
+    db.set_setting("auto_post", bool(auto_post))
+    db.set_setting("auto_paused", bool(paused))
+    db.set_setting("auto_daily_cap", max(1, min(8, int(daily_cap))))
+    if premium is not None:
+        words = [w.strip() for w in premium.split(",") if w.strip()]
+        db.set_setting("auto_premium_words", ", ".join(dict.fromkeys(words))[:200])
+    if paused and not was_paused:
+        n = unschedule_waiting()
+        db.log("video", f"Auto videos paused ({n} scheduled auto post(s) taken off the schedule)")
+    elif was_paused and not paused:
+        db.log("video", "Auto videos running again")
 
 
 def save_settings(on: bool, slot_text: str, kind_list: list[str], make_time: str, cooldown: int,
@@ -140,7 +180,7 @@ def save_settings(on: bool, slot_text: str, kind_list: list[str], make_time: str
     top_up()
 
 
-# ---------- product facts (only real website data, never prices) ----------
+# ---------- product facts (only real website data; the price only from the site's own price field) ----------
 
 GROUPS = [   # pack-building order for "buy together" videos
     ("holder", "Cell holder", ("holder",)),
@@ -196,7 +236,8 @@ def clip(text: str, limit: int) -> str:
     if cut.count("(") > cut.count(")"):     # never stop inside brackets
         cut = cut[:cut.rindex("(")].rstrip() or cut
     parts = cut.split(" ")
-    while len(parts) > 1 and parts[-1].lower() in {"a", "an", "the", "and", "or", "of", "for", "to", "in", "with", "on"}:
+    while len(parts) > 1 and parts[-1].lower() in {"a", "an", "the", "and", "or", "of", "for", "to", "in", "with", "on",
+                                                     "cd"}:
         parts.pop()
     return " ".join(parts).strip(" .,;:-(")
 
@@ -222,7 +263,15 @@ def sentence_line(sentences: list[str]) -> str:
 
 
 def label(category: str) -> str:
-    return re.sub(r"\s+(General Use)$", "", category or "", flags=re.I).strip() or "Battery part"
+    return re.sub(r"\s+(General Use|Premium)$", "", category or "", flags=re.I).strip() or "Battery part"
+
+
+def without_premium(name: str) -> str:
+    """'Kapton Tape - 25mmX33mtr (Premium)' -> 'Kapton Tape - 25mmX33mtr' (the PREMIUM header says it already)."""
+    out = name
+    for w in premium_words():
+        out = re.sub(rf"\s*\(\s*{re.escape(w)}\s*\)|\s*-\s*{re.escape(w)}$|\s+{re.escape(w)}$", "", out, flags=re.I)
+    return out.strip() or name
 
 
 def facts(p: dict) -> dict:
@@ -242,28 +291,61 @@ def facts(p: dict) -> dict:
             if m and m not in sizes and not any(m in s for s in sizes):
                 sizes.append(m)
     fmt = next((f for f in CELL_FORMATS if f in (p.get("name") or "")), "")
-    sentences = [s for s in re.split(r"(?<=[.!?])\s+", first_line)
-                 if s and not _BAD_SENTENCE.search(s) and ":" not in s and len(s) > 25]
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", first_line)   # "premium" only ever via the header
+                 if s and not _BAD_SENTENCE.search(s) and ":" not in s and len(s) > 25
+                 and not re.search(r"\bpremium\b", s, re.I)]
     cat = (p.get("category") or "").lower()
     use = next((u for w, u in USES if w in cat), "For lithium battery pack assembly")
     if fmt and ("holder" in cat or "nickel" in cat or "insulation" in cat):
         use = {"holder": f"Holds {fmt} cells firmly in place", "nickel": f"For spot welding {fmt} cell packs",
                "insulation": f"Insulates {fmt} cell terminals"}[next(w for w in ("holder", "nickel", "insulation")
                                                                      if w in cat)]
-    unit = (p.get("unit") or "").strip()
-    moq = p.get("moq")
-    moq_text = ""
-    if moq:
-        moq_text = f"Min order {int(moq) if float(moq).is_integer() else moq} {unit}".strip()
     try:
         pics = len(library.zoho_image_urls(p))
     except Exception:
         pics = 1
-    return {"id": p["id"], "name": name, "short": clip(name, 46), "category": p.get("category") or "",
+    premium = is_premium(p)
+    return {"id": p["id"], "name": name, "short": clip(without_premium(name) if premium else name, 46),
+            "category": p.get("category") or "",
             "label": label(p.get("category") or ""), "group": group_of(p.get("category") or ""),
             "specs": specs, "sizes": sizes, "format": fmt, "use": use,
-            "sentence": sentence_line(sentences), "sku": p.get("sku") or "",
-            "moq": moq_text, "pics": max(1, pics), "link": library.product_link(p)}
+            "sentence": sentence_line(sentences), "price": price_text(p), "premium": premium,
+            "pics": max(1, pics), "link": library.product_link(p)}
+
+
+UNITS = {"pcs": "pc", "pc": "pc", "piece": "pc", "pieces": "pc", "nos": "pc", "kg": "kg", "kgs": "kg", "m": "m",
+         "mtr": "m", "meter": "m", "metre": "m", "roll": "roll", "rolls": "roll", "set": "set", "pack": "pack"}
+
+
+def rupees(value: float) -> str:
+    """183.28 -> '₹183.28', 4350 -> '₹4,350', 120000 -> '₹1,20,000' (Indian grouping)."""
+    whole, paise = divmod(round(float(value) * 100), 100)
+    digits = str(int(whole))
+    if len(digits) > 3:
+        head, tail = digits[:-3], digits[-3:]
+        head = ",".join(([head[:len(head) % 2]] if len(head) % 2 else []) + [head[i:i + 2] for i in range(len(head) % 2, len(head), 2)])
+        digits = f"{head},{tail}"
+    return f"₹{digits}" + (f".{paise:02d}" if paise else "")
+
+
+def price_value(p: dict) -> float | None:
+    """The website's price (schema.org offer price, saved as min_rate by the daily sync). None = no price."""
+    try:
+        v = float(p.get("min_rate"))
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
+def price_text(p: dict) -> str:
+    """'₹183.28 / pc' from the site's own price and unit ("Rs 183.28 per Pcs"). '' when the site has no price."""
+    v = price_value(p)
+    if v is None:
+        return ""
+    m = re.search(r"\bRs\.?\s*[\d,.]+\s+per\s+([A-Za-z]+)", p.get("description") or "")
+    unit = (m.group(1) if m else (p.get("unit") or "")).strip().lower()
+    unit = UNITS.get(unit, unit if unit.isalpha() and len(unit) <= 6 else "")
+    return rupees(v) + (f" / {unit}" if unit else "")
 
 
 def size_line(f: dict) -> str:
@@ -282,32 +364,34 @@ def size_line(f: dict) -> str:
     return clip(f["label"], 58)
 
 
-SERVICE_LINES = ("GST invoice · Delivery across India", "Bulk B2B quantities welcome", "Ships from Greater Noida, UP",
-                 "For battery pack makers and traders")   # facts from the site's own FAQ
-
-
-def spec_line(f: dict, n: int = 0) -> str:
-    """A second detail line: the specs not shown yet, else the description's first plain sentence."""
+def spec_line(f: dict) -> str:
+    """A second technical line: the specs not shown yet, else the description's first plain sentence, else what
+    it is used for. Never SKU, minimum order or service text."""
     rest = [f"{v}" if k.lower() in ("holder", "slit", "type") else f"{k} {v}" for k, v in f["specs"]
             if k.lower() not in ("width", "thickness", "size", "length", "cell distance", "gauge", "capacity")]
     if rest:
         return clip(" · ".join(rest[:2]), 58)
-    return f["sentence"] or SERVICE_LINES[n % len(SERVICE_LINES)]
+    line = f["sentence"] or f["use"]
+    return "" if line == size_line(f) else line
 
 
-def code_line(f: dict) -> str:
-    bits = [b for b in (f"SKU {f['sku']}" if f["sku"] else "", f["moq"]) if b]
-    return clip(" · ".join(bits), 58) or SERVICE_LINES[0]
+def product_slide(f: dict, pic: int = 0) -> dict:
+    """One product picture: name, technical details, price (and the PREMIUM header when it is premium)."""
+    return {"kind": "product", "id": f["id"], "pic": pic, "lines": [f["short"], size_line(f), spec_line(f)],
+            "price": f["price"], "premium": f["premium"]}
 
 
 # ---------- choosing products ----------
 
 def _products() -> list[dict]:
-    """Website products with at least one picture (Cells and BMS are already left out by the daily sync)."""
+    """Website products with a price and at least one picture (Cells and BMS are already left out by the daily
+    sync). A product without a price on the website is never put in a video."""
     with db.connect() as c:
         rows = [dict(r) for r in c.execute("SELECT * FROM products WHERE COALESCE(visible,1)=1")]
     out = []
     for r in rows:
+        if price_value(r) is None:
+            continue
         try:
             if library.zoho_image_urls(r):
                 out.append(r)
@@ -398,52 +482,45 @@ def per_for(n_slides: int) -> int:
 
 
 def build_slides(kind: str, fs: list[dict], rng: random.Random) -> list[dict]:
-    """The slide plan for nonai.create: product picture + 3 lines each (headline + 2 details)."""
+    """The slide plan for nonai.create: one picture per product with its name, technical details and price.
+    "Buy together" and "compare" get an opening and (buy together) a closing picture without a price.
+    Nothing says how many parts there are (a battery pack uses many more than one video shows)."""
     out: list[dict] = []
     if kind == "showcase":
-        for n, f in enumerate(fs):
-            out.append({"kind": "product", "id": f["id"], "pic": 0, "lines": [f["short"], size_line(f), f["use"]]})
-            if len(fs) <= 4:
-                out.append({"kind": "product", "id": f["id"], "pic": 1 if f["pics"] > 1 else 0,
-                            "lines": [f["label"], code_line(f), spec_line(f, n + rng.randrange(4))]})
-        return out
+        return [product_slide(f) for f in fs]
     if kind == "cross":
-        intro = rng.choice([["Building a battery pack?", "Get these parts together", "One supplier, one order"],
-                            ["Parts that go together", f"{len(fs)} parts for one battery pack", "All from Arambhika"],
-                            ["Your next battery pack", clip(", ".join(f["label"] for f in fs), 58), "Order them together"]])
+        intro = rng.choice([["Building a battery pack?", "Complete battery pack parts", "All from one supplier"],
+                            ["Parts that go together", "Build your pack with these", "Order them together"],
+                            ["Your next battery pack", clip(", ".join(dict.fromkeys(f["label"] for f in fs)), 58),
+                             "Build your pack with these"]])
         out.append({"kind": "product", "id": fs[0]["id"], "pic": 0, "lines": intro})
-        group_name = {g: n for g, n, _ in GROUPS}
-        for n, f in enumerate(fs, 1):
-            out.append({"kind": "product", "id": f["id"], "pic": 1 if f["pics"] > 1 else 0,
-                        "lines": [f["short"], f"Part {n}: {group_name.get(f['group'], f['label'])}", size_line(f)]})
+        out += [product_slide(f, 1 if f["pics"] > 1 else 0) for f in fs]
         out.append({"kind": "product", "id": fs[-1]["id"], "pic": 0,
-                    "lines": ["Send us your parts list", "WhatsApp for a quick quote", rng.choice(SERVICE_LINES)]})
+                    "lines": ["And many more parts", "Ask on WhatsApp", "Send us your parts list"]})
         return out
     # compare
     out.append({"kind": "product", "id": fs[0]["id"], "pic": 0,
-                "lines": [f"Which {fs[0]['label']} do you need?", f"{len(fs)} options side by side", fs[0]["use"]]})
-    for f in fs:
-        out.append({"kind": "product", "id": f["id"], "pic": 0, "lines": [f["short"], size_line(f), code_line(f)]})
-    return out
+                "lines": [f"Which {fs[0]['label']} do you need?", "Sizes side by side", fs[0]["use"]]})
+    return out + [product_slide(f) for f in fs]
 
 
 # ---------- titles, description, hashtags ----------
 
 TITLES = {
-    "showcase": ["{n} battery pack parts with full specs", "{first} and {more} more battery parts",
-                 "Battery parts with size and specs: {first}", "Today's battery pack parts: {first} + {more} more",
-                 "{n} parts every battery pack maker needs", "Battery pack parts from Noida: {first} and more",
-                 "Know your battery parts: {first} and {more} more", "Specs check: {n} lithium battery parts"],
-    "cross": ["Building a battery pack? Buy these {n} together", "{a} + {b}: parts that go together",
-              "One order, whole pack: {n} battery parts", "Battery pack kit idea: {a}, {b} and more",
-              "What goes with {a}? {n} parts for your pack", "{n} parts for one battery pack, one supplier"],
+    "showcase": ["Battery pack parts with specs and price", "{first} and more battery parts with price",
+                 "Battery parts, size, specs and price: {first}", "Today's battery pack parts: {first} and more",
+                 "Parts every battery pack maker needs", "Battery pack parts from Noida: {first} and more",
+                 "Know your battery parts: {first} and more", "Specs and price: lithium battery parts"],
+    "cross": ["Building a battery pack? Buy these together", "{a} + {b}: parts that go together",
+              "Complete battery pack parts, one order", "Battery pack kit idea: {a}, {b} and more",
+              "What goes with {a}? Build your pack with these", "Build your pack with these parts"],
     "compare": ["{label}: which size do you need?", "{n} {label} options compared", "Choose the right {label}",
                 "{label} size guide: {n} options", "Which {label} fits your pack?"],
 }
 INTRO = {
-    "showcase": "Battery pack parts with their size, specs, SKU and minimum order.",
-    "cross": "Parts that go into the same battery pack. Order them together from one supplier.",
-    "compare": "Different options side by side, so you pick the right one.",
+    "showcase": "Battery pack parts with their size, specs and price.",
+    "cross": "Parts that go into the same battery pack, and many more on our website. Order them together from one supplier.",
+    "compare": "Different options side by side with their prices, so you pick the right one.",
 }
 KIND_TAGS = {"showcase": ["BatteryParts", "BatteryPackParts", "Specs"],
              "cross": ["BatteryPackKit", "BuyTogether", "BatteryPackAssembly", "DIYBattery"],
@@ -472,9 +549,11 @@ def write_details(kind: str, fs: list[dict], rng: random.Random) -> tuple[str, s
     phone, site = ytmeta._contact()
     lines = [INTRO[kind], ""]
     for f in fs:
-        lines.append(f"• {f['name']}" + (f" (SKU {f['sku']})" if f["sku"] else "") + (f": {f['link']}" if f["link"] else ""))
-    lines += ["", f"WhatsApp / Call {phone}", site]
-    description = adstyle.strip_prices("\n".join(lines))
+        lines.append(f"• {f['name']}" + (f" - {f['price']}" if f["price"] else "")
+                     + (f": {f['link']}" if f["link"] else ""))
+    lines += ["", "Prices as listed on arambhika.com today. GST invoice, delivery across India.",
+              f"WhatsApp / Call {phone}", site]
+    description = "\n".join(lines)
     words = ["Arambhika", *[f["label"] for f in fs], *[f["format"] for f in fs if f["format"]],
              *[s for f in fs for s in f["sizes"][:1] if re.fullmatch(r"\d+AWG", s, re.I)], *KIND_TAGS[kind], *ytmeta.BASE_TAGS[2:],
              *ytmeta.TOPUP]
@@ -527,7 +606,7 @@ def _music(rng: random.Random, avoid: str) -> str:
 
 
 def plan_one(kind: str, at: datetime, rng: random.Random | None = None, used: set[str] | None = None,
-             last_music: str = "") -> dict | None:
+             last_music: str = "", language: str = "") -> dict | None:
     rng = rng or random.Random()
     used = recent_ids() if used is None else used
     chosen = pick(kind, rng, used)
@@ -542,7 +621,7 @@ def plan_one(kind: str, at: datetime, rng: random.Random | None = None, used: se
     title, description, tags = write_details(kind, fs, rng)
     return {"kind": kind, "product_ids": [f["id"] for f in fs], "slides": slides, "per": per_for(len(slides)),
             "title": title, "description": description, "tags": tags, "music": _music(rng, last_music),
-            "slot_at": db.iso(at.astimezone(timezone.utc)), "lang": lang_for(at)}
+            "slot_at": db.iso(at.astimezone(timezone.utc)), "lang": lang.valid(language) if language else lang_for(at)}
 
 
 def _insert(p: dict) -> int:
@@ -578,20 +657,41 @@ def top_up() -> int:
     return added
 
 
-def replan(plan_id: int) -> None:
-    """Choose other products for one planned video (same time and type)."""
+def replan(plan_id: int, kind: str = "", language: str = "") -> None:
+    """Choose other products for one planned video (same time; same type and language unless given)."""
     with db.connect() as c:
         r = c.execute("SELECT * FROM auto_plan WHERE id=? AND status='planned'", (plan_id,)).fetchone()
     if not r:
         raise ValueError("That video is not waiting in the plan")
+    kind = kind if kind in KINDS else r["kind"]
     used = recent_ids() | set(json.loads(r["product_ids"]))
-    p = plan_one(r["kind"], datetime.fromisoformat(r["slot_at"]), used=used, last_music=r["music"])
+    p = plan_one(kind, datetime.fromisoformat(r["slot_at"]), used=used, last_music=r["music"],
+                 language=language or r["lang"] or "en")
     if not p:
         raise ValueError("No other products to choose from")
     with db.connect() as c:
-        c.execute("UPDATE auto_plan SET kind=?,product_ids=?,slides=?,per=?,title=?,description=?,tags=?,music=? "
-                  "WHERE id=?", (p["kind"], json.dumps(p["product_ids"]), json.dumps(p["slides"]), p["per"],
-                                 p["title"], p["description"], json.dumps(p["tags"]), p["music"], plan_id))
+        c.execute("UPDATE auto_plan SET kind=?,product_ids=?,slides=?,per=?,title=?,description=?,tags=?,music=?,"
+                  "lang=? WHERE id=?", (p["kind"], json.dumps(p["product_ids"]), json.dumps(p["slides"]), p["per"],
+                                        p["title"], p["description"], json.dumps(p["tags"]), p["music"], p["lang"],
+                                        plan_id))
+
+
+def change(plan_id: int, kind: str, language: str) -> None:
+    """His choice of type and language for one planned video. Same language and type: nothing changes."""
+    if kind not in KINDS:
+        raise ValueError("Unknown video type")
+    if language not in lang.LANGS:
+        raise ValueError("Unknown language")
+    r = _row(plan_id)
+    if not r or r["status"] != "planned":
+        raise ValueError("That video is not waiting in the plan")
+    if r["kind"] == kind and (r["lang"] or "en") == language:
+        return
+    if r["kind"] == kind:   # only the language: same products, the text is written in the new language when made
+        with db.connect() as c:
+            c.execute("UPDATE auto_plan SET lang=? WHERE id=?", (language, plan_id))
+        return
+    replan(plan_id, kind, language)
 
 
 def skip(plan_id: int) -> None:
@@ -608,39 +708,78 @@ def _row(plan_id: int):
         return c.execute("SELECT * FROM auto_plan WHERE id=?", (plan_id,)).fetchone()
 
 
-def _still_there(product_ids: list[str]) -> bool:
+def missing_data(product_ids: list[str]) -> str:
+    """Why these products can't go in a video any more ('' = all fine): gone from the website, or no price or
+    picture there now."""
     with db.connect() as c:
-        have = {r["id"] for r in c.execute(f"SELECT id FROM products WHERE id IN ({','.join('?' * len(product_ids))})",
-                                           product_ids)}
-    return have == set(product_ids)
+        rows = {r["id"]: dict(r) for r in c.execute(
+            f"SELECT * FROM products WHERE id IN ({','.join('?' * len(product_ids))})", product_ids)}
+    for pid in product_ids:
+        r = rows.get(pid)
+        if not r:
+            return "a product is no longer on the website"
+        if price_value(r) is None:
+            return f"no price on the website for {nice_name(r['name'])}"
+        try:
+            if not library.zoho_image_urls(r):
+                return f"no picture on the website for {nice_name(r['name'])}"
+        except Exception:
+            return f"no picture on the website for {nice_name(r['name'])}"
+    return ""
 
 
 def start(plan_id: int) -> int:
-    """Turn one planned row into a Library video (status making). The caller runs nonai.make(video id)."""
+    """Turn one planned row into a Library video (status making). The caller runs nonai.make(video id).
+    A product that lost its price or picture, or left the website: other products are chosen; if none fit,
+    the video is skipped (ValueError)."""
     r = _row(plan_id)
     if not r or r["status"] != "planned":
         raise ValueError("That video is not waiting in the plan")
-    if not _still_there(json.loads(r["product_ids"])):   # a product left the website: choose again
-        replan(plan_id)
+    why = missing_data(json.loads(r["product_ids"]))
+    if why:
+        try:
+            replan(plan_id)
+        except ValueError:
+            with db.connect() as c:
+                c.execute("UPDATE auto_plan SET status='skipped', note=? WHERE id=?", (f"Skipped: {why}", plan_id))
+            raise ValueError(f"Skipped: {why}")
         r = _row(plan_id)
     vid = nonai.create(r["title"], r["description"], ",".join(json.loads(r["tags"])), json.loads(r["slides"]), [],
                        r["music"], int(r["per"]), language=r["lang"] or "en", voice=True)
     with db.connect() as c:
-        c.execute("UPDATE auto_plan SET status='making', video_id=? WHERE id=?", (vid, plan_id))
+        c.execute("UPDATE auto_plan SET status='making', video_id=?, hold='' WHERE id=?", (vid, plan_id))
     return vid
+
+
+def hold_reason(v: Any) -> str:
+    """A made video that should not go out by itself: a picture was left out (missing data)."""
+    note = (v["error"] if v else "") or ""
+    if "could not be loaded" in note:
+        return "A product picture could not be loaded. Check it and press Approve."
+    return ""
 
 
 async def make(plan_id: int, vid: int) -> None:
     await nonai.make(vid)
     v = video.get(vid)
     ok = bool(v) and v["status"] == "ready"
+    hold = hold_reason(v) if ok else ""
     with db.connect() as c:
-        c.execute("UPDATE auto_plan SET status=?, note=? WHERE id=?",
-                  ("made" if ok else "failed", "" if ok else ((v["error"] if v else "") or "")[:300], plan_id))
-    if ok:
-        r = _row(plan_id)
-        db.notify("approval", f"Auto video ready, waiting for your OK: {v['title']} "
-                              f"(suggested {_local(r['slot_at'])})", "/videos/auto")
+        c.execute("UPDATE auto_plan SET status=?, note=?, hold=? WHERE id=?",
+                  ("made" if ok else "failed", "" if ok else ((v["error"] if v else "") or "")[:300], hold, plan_id))
+    if not ok:
+        return   # never posted; the failure shows on the tab and in the Library
+    r = _row(plan_id)
+    if auto_posting() and not hold:
+        try:
+            at = approve(vid)
+            db.notify("info", f"Auto video made and scheduled: {v['title']} (posts {_local(db.iso(at))})",
+                      "/videos/auto#history")
+            return
+        except ValueError as e:
+            hold = str(e)
+    db.notify("approval", f"Auto video ready, waiting for your OK: {v['title']} "
+                          f"(suggested {_local(r['slot_at'])})" + (f". {hold}" if hold else ""), "/videos/auto")
 
 
 def _spawn(plan_id: int, vid: int) -> None:
@@ -658,19 +797,35 @@ def _spawn(plan_id: int, vid: int) -> None:
 def run_now() -> int:
     """Make the next planned video at once (the button). Returns the Library video id."""
     top_up()
+    for _ in range(3):
+        with db.connect() as c:
+            r = c.execute("SELECT id FROM auto_plan WHERE status='planned' ORDER BY slot_at, id LIMIT 1").fetchone()
+        if not r:
+            raise ValueError("Nothing planned: no website products with a price and a picture yet")
+        try:
+            vid = start(r["id"])
+        except ValueError:
+            top_up()
+            continue
+        db.log("video", "Auto Non-AI: making the next planned video now (Run now)")
+        _spawn(r["id"], vid)
+        top_up()
+        return vid
+    raise ValueError("The next planned videos had missing product data and were skipped")
+
+
+def auto_posting() -> bool:
+    """Made videos go on the YouTube schedule by themselves (not paused, not approve-first)."""
+    return bool(db.get_setting("auto_post")) and not db.get_setting("auto_paused")
+
+
+def _auto_video_ids() -> set[int]:
     with db.connect() as c:
-        r = c.execute("SELECT id FROM auto_plan WHERE status='planned' ORDER BY slot_at, id LIMIT 1").fetchone()
-    if not r:
-        raise ValueError("Nothing planned: no website products with pictures yet")
-    vid = start(r["id"])
-    db.log("video", f"Auto Non-AI: making the next planned video now (Run now)")
-    _spawn(r["id"], vid)
-    top_up()
-    return vid
+        return {r["video_id"] for r in c.execute("SELECT video_id FROM auto_plan WHERE video_id IS NOT NULL")}
 
 
 def waiting_ok() -> list[dict]:
-    """Auto videos that are made and wait for his Approve (not scheduled, posted or removed)."""
+    """Auto videos that are made and not on the schedule yet (not scheduled, posted or removed)."""
     with db.connect() as c:
         rows = c.execute(
             "SELECT a.*, v.status AS vstatus FROM auto_plan a JOIN videos v ON v.id=a.video_id "
@@ -680,6 +835,16 @@ def waiting_ok() -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def unschedule_waiting() -> int:
+    """Pause: auto posts on the schedule that have not gone out yet come off it (they wait again)."""
+    ids = _auto_video_ids()
+    if not ids:
+        return 0
+    with db.connect() as c:
+        return c.execute(f"UPDATE video_posts SET status='cancelled' WHERE platform='youtube' AND status='scheduled' "
+                         f"AND video_id IN ({','.join('?' * len(ids))})", tuple(ids)).rowcount
+
+
 def sync_status() -> None:
     """Rows left on 'making' after a restart (nonai.pending makes the video again): follow the video's state."""
     with db.connect() as c:
@@ -687,19 +852,45 @@ def sync_status() -> None:
                          "WHERE a.status='making'").fetchall()
         for r in rows:
             if r["status"] in ("ready", "published"):
-                c.execute("UPDATE auto_plan SET status='made' WHERE id=?", (r["id"],))
+                c.execute("UPDATE auto_plan SET status='made', hold=? WHERE id=?", (hold_reason(r), r["id"]))
             elif r["status"] in (None, "failed", "rejected"):
                 c.execute("UPDATE auto_plan SET status='failed', note=? WHERE id=?",
                           ((r["error"] or "Video removed")[:300], r["id"]))
 
 
+def schedule_waiting() -> int:
+    """Auto-post mode: put every made, not held video on the schedule (also ones made in approve-first mode)."""
+    n = 0
+    for w in waiting_ok():
+        if w.get("hold"):
+            continue
+        try:
+            approve(w["video_id"])
+            n += 1
+        except ValueError:
+            continue
+    return n
+
+
+def _made_today(now: datetime) -> int:
+    day0 = datetime.combine(now.date(), dtime(0, 0), config.TZ)
+    with db.connect() as c:
+        return c.execute("SELECT COUNT(*) FROM auto_plan WHERE video_id IS NOT NULL AND status!='skipped' AND "
+                         "slot_at>=? AND slot_at<?", (db.iso(day0.astimezone(timezone.utc)),
+                                                      db.iso((day0 + timedelta(days=1)).astimezone(timezone.utc)))
+                         ).fetchone()[0]
+
+
 async def tick() -> None:
-    """Every minute: keep the plan filled, drop missed slots, make today's videos after the make time."""
+    """Every minute: keep the plan filled, drop missed slots, make today's videos after the make time, and in
+    auto-post mode put made videos on the schedule."""
     sync_status()
     s = db.all_settings()
-    if not s.get("auto_on") or s.get("kill_switch"):
+    if not s.get("auto_on") or s.get("kill_switch") or s.get("auto_paused"):
         return
     top_up()
+    if s.get("auto_post"):
+        schedule_waiting()
     now = datetime.now(config.TZ)
     today0 = datetime.combine(now.date(), dtime(0, 0), config.TZ)
     with db.connect() as c:   # planned for a day that has gone: never made (server off, or waiting limit)
@@ -717,27 +908,44 @@ async def tick() -> None:
             (db.iso(today0.astimezone(timezone.utc)), db.iso(tomorrow0.astimezone(timezone.utc))))]
     if not due:
         return
+    cap_left = daily_cap() - _made_today(now)
+    if cap_left <= 0:
+        with db.connect() as c:
+            c.execute(f"UPDATE auto_plan SET status='skipped', note='Daily limit reached' WHERE id IN "
+                      f"({','.join('?' * len(due))})", due)
+        top_up()
+        return
     limit = int(s.get("auto_max_waiting") or 8)
-    room = limit - len(waiting_ok())
+    room = min(limit - len(waiting_ok()), cap_left)
     if room <= 0:
         if db.get_setting("auto_full_day") != now.date().isoformat():
             db.set_setting("auto_full_day", now.date().isoformat())
             db.notify("approval", f"{limit} auto videos are waiting for your OK, so no new ones were made today. "
                                   "Approve or remove some.", "/videos/auto")
         return
+    made = 0
     for pid in due[:room]:
         try:
             vid = start(pid)
         except Exception as e:
             with db.connect() as c:
-                c.execute("UPDATE auto_plan SET status='failed', note=? WHERE id=?", (str(e)[:300], pid))
+                c.execute("UPDATE auto_plan SET status='failed', note=? WHERE id=? AND status!='skipped'",
+                          (str(e)[:300], pid))
             continue
         _spawn(pid, vid)
-    db.log("video", f"Auto Non-AI: making {min(len(due), room)} video(s) for today")
+        made += 1
+    db.log("video", f"Auto Non-AI: making {made} video(s) for today")
     top_up()
 
 
-# ---------- approve ----------
+# ---------- approve / schedule ----------
+
+def daily_cap() -> int:
+    try:
+        return max(1, min(8, int(db.get_setting("auto_daily_cap") or 4)))
+    except (TypeError, ValueError):
+        return 4
+
 
 def _local(ts: str) -> str:
     return datetime.fromisoformat(ts).astimezone(config.TZ).strftime("%d %b %H:%M IST")
@@ -749,16 +957,37 @@ def _taken() -> list[datetime]:
             "SELECT post_at FROM video_posts WHERE platform='youtube' AND status IN ('scheduled','posting')")]
 
 
+def _auto_posts_per_day() -> dict:
+    """IST day -> auto videos posted or on the schedule that day (for the daily limit)."""
+    ids = _auto_video_ids()
+    out: dict = {}
+    if not ids:
+        return out
+    with db.connect() as c:
+        for r in c.execute(f"SELECT post_at FROM video_posts WHERE platform='youtube' AND status IN "
+                           f"('scheduled','posting','posted') AND video_id IN ({','.join('?' * len(ids))})",
+                           tuple(ids)):
+            d = datetime.fromisoformat(r["post_at"]).astimezone(config.TZ).date()
+            out[d] = out.get(d, 0) + 1
+    return out
+
+
 def post_time(slot_at: str) -> datetime:
-    """The suggested slot when it is still ahead (10 minutes or more) and free, else the next free slot."""
+    """The suggested slot when it is still ahead (10 minutes or more), free and its day is under the daily limit,
+    else the next such slot."""
     taken = _taken()
-    free = lambda t: all(abs((t - x).total_seconds()) > 30 * 60 for x in taken)
+    per_day, cap = _auto_posts_per_day(), daily_cap()
+    ok = lambda t: (all(abs((t - x).total_seconds()) > 30 * 60 for x in taken)
+                    and per_day.get(t.astimezone(config.TZ).date(), 0) < cap)
     want = datetime.fromisoformat(slot_at)
     soon = db.now() + timedelta(minutes=10)
-    if want >= soon and free(want):
+    if want >= soon and ok(want):
         return want
-    for t in _slot_times(soon, 30):
-        if free(t):
+    for t in _slot_times(max(soon, want), 60):
+        if ok(t):
+            return t
+    for t in _slot_times(soon, 60):
+        if ok(t):
             return t
     return soon
 
@@ -772,6 +1001,8 @@ def approve(vid: int) -> datetime:
         raise ValueError("This video is already scheduled, posted or removed")
     at = post_time(r["slot_at"])
     studio.add_post(vid, "youtube", at.astimezone(config.TZ).strftime("%Y-%m-%dT%H:%M"))
+    with db.connect() as c:
+        c.execute("UPDATE auto_plan SET hold='' WHERE id=?", (r["id"],))
     return at
 
 
@@ -834,11 +1065,17 @@ def view() -> dict[str, Any]:
         r["lang_name"] = lang.name(r.get("lang") or "en")
         r["seconds"] = len(json.loads(r["slides"])) * int(r["per"]) + int(slideshow.END_SECONDS)
         r["post"] = posts.get(r.get("video_id"))
+        slides = json.loads(r["slides"])
+        r["shows"] = [{"lines": [x for x in (sl.get("lines") or []) if x], "price": sl.get("price") or "",
+                       "premium": bool(sl.get("premium"))} for sl in slides]
     waiting = {w["video_id"] for w in waiting_ok()}
     for r in hist:
         r["waiting"] = r.get("video_id") in waiting
     s = db.all_settings()
-    return {"next": nxt, "history": hist, "waiting": len(waiting), "on": bool(s.get("auto_on")),
+    held = sum(1 for r in hist if r["waiting"] and r.get("hold"))
+    return {"next": nxt, "history": hist, "waiting": len(waiting), "held": held, "on": bool(s.get("auto_on")),
+            "auto_post": bool(s.get("auto_post")), "paused": bool(s.get("auto_paused")), "daily_cap": daily_cap(),
+            "premium_words": s.get("auto_premium_words") or "",
             "slots": ", ".join(f"{h:02d}:{m:02d}" for h, m in slots()),
             "slot_kinds": [(f"{h:02d}:{m:02d}", kinds()[i % len(kinds())], lang_slots()[i % len(lang_slots())])
                            for i, (h, m) in enumerate(slots())],

@@ -1,0 +1,13 @@
+<form class="card vform" method="post" action="/videos/auto/posting" id="posting">
+  <input type="hidden" name="back_to" value="{{ back_to }}#posting">
+  <h2>Auto videos: posting</h2>
+  <label style="flex-direction:row;align-items:center;gap:8px;justify-content:flex-start"><input type="radio" name="mode" value="auto" {{ 'checked' if auto.auto_post }} style="width:auto;margin:0"> <span><b>Auto-post</b>: each made video goes on the YouTube schedule at its time by itself</span></label>
+  <label style="flex-direction:row;align-items:center;gap:8px;justify-content:flex-start"><input type="radio" name="mode" value="approve" {{ 'checked' if not auto.auto_post }} style="width:auto;margin:0"> <span><b>Approve first</b>: each video waits for your Approve</span></label>
+  <label style="flex-direction:row;align-items:center;gap:8px;justify-content:flex-start"><input type="checkbox" name="paused" value="1" {{ 'checked' if auto.paused }} style="width:auto;margin:0"> <span><b>Pause</b>: make nothing, and take auto videos that have not posted yet off the schedule (they come back when you un-pause)</span></label>
+  <div class="two">
+    <label>Most auto videos posted in a day <input type="number" name="daily_cap" min="1" max="8" value="{{ auto.daily_cap }}"></label>
+    <label>Premium products: name or category has the word (comma between words) <input name="premium_words" value="{{ auto.premium_words }}"></label>
+  </div>
+  <p class="muted small">Videos that fail are never posted. A video with a missing picture, or a product that lost its price or picture on the website, is held for your OK or planned again with other products. Each product picture shows its name, technical details and the price from arambhika.com; premium products get a gold PREMIUM header.</p>
+  <button class="primary">Save</button>
+</form>

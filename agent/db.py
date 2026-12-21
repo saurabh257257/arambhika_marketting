@@ -124,6 +124,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_make_time": "07:00",                          # today's videos are made from this time
     "auto_cooldown_days": 5,                            # a product is not used again for this many days
     "auto_max_waiting": 8,                              # no new videos while this many wait for his OK
+    "auto_post": True,                                  # 21 Dec 2026: made videos are scheduled by themselves
+    "auto_paused": False,                               # pause: nothing made, auto posts taken off the schedule
+    "auto_daily_cap": 4,                                # at most this many auto videos post a day
+    "auto_premium_words": "premium",                    # a product with one of these words gets the PREMIUM header
 }
 
 

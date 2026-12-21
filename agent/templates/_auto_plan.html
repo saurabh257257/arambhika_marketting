@@ -1,0 +1,31 @@
+<section class="card" id="plan">
+  <h2>Next {{ auto.next|length }} planned</h2>
+  {% if not auto.next %}<p class="muted">Nothing planned: no website products with a price and a picture yet. Refresh products on Knowledge base > Products.</p>{% endif %}
+  <div class="plan">
+  {% for r in auto.next %}
+    <div class="pitem" id="p{{ r.id }}">
+      <div class="head">
+        <span><span class="when">{{ r.slot_at|local }}</span> &nbsp;<span class="kind {{ r.kind }}">{{ r.kind_label }}</span>
+          <span class="kind lang">{{ r.lang_name }}</span>
+          <span class="muted small">· {{ r.products|length }} products · {{ r.seconds }} s · music: {{ r.music_label }}</span></span>
+        <span class="row">
+          <form method="post" action="/videos/auto/{{ r.id }}/change" class="row">
+            <input type="hidden" name="back_to" value="{{ back_to }}#p{{ r.id }}">
+            <select name="kind" class="small" style="width:auto" aria-label="Video type">{% for k, name in auto.kind_names.items() %}<option value="{{ k }}" {{ 'selected' if k == r.kind }}>{{ name }}</option>{% endfor %}</select>
+            <select name="lang" class="small" style="width:auto" aria-label="Language">{% for l in auto.langs %}<option value="{{ l.code }}" {{ 'selected' if l.code == (r.lang or 'en') }}>{{ l.name }}</option>{% endfor %}</select>
+            <button class="small">Change</button></form>
+          <form method="post" action="/videos/auto/{{ r.id }}/replan"><button class="small">Other products</button></form>
+          <form method="post" action="/videos/auto/{{ r.id }}/skip"><button class="small">Skip</button></form>
+        </span>
+      </div>
+      <div><b>{{ r.title }}</b></div>
+      <div class="prods">{% for p in r.products %}<a class="prod" href="{{ p.link or '#' }}" target="_blank" rel="noopener">
+        {% if p.thumb %}<img src="{{ p.thumb }}" alt="" loading="lazy">{% endif %}<span>{{ p.name }}<br><span class="muted">{{ p.category }}</span></span></a>{% endfor %}</div>
+      <details><summary class="small">What each picture says</summary>
+        <ol class="small">{% for s in r.shows %}<li>{% if s.premium %}<span class="kind prem">PREMIUM</span> {% endif %}<b>{{ s.lines[0] }}</b>{% for l in s.lines[1:] %} · {{ l }}{% endfor %}{% if s.price %} · <b class="price">{{ s.price }}</b>{% endif %}</li>{% endfor %}</ol>
+      </details>
+    </div>
+  {% endfor %}
+  </div>
+</section>
+

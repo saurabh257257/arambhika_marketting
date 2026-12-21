@@ -63,6 +63,12 @@
   </section>
 </div>
 
+{% set back_to = "/videos/schedule" %}{% include "_auto_style.html" %}
+<h2 id="auto">Auto videos <span class="muted small">· <a href="/videos/auto">full Auto Non-AI tab</a></span></h2>
+{% include "_auto_plan.html" %}
+{% include "_auto_posting.html" %}
+{% include "_auto_settings.html" %}
+
 <section class="card">
   <div class="row between"><h2>Posted on YouTube</h2><form method="post" action="/youtube/stats"><button class="small">Refresh views</button></form></div>
   <ul class="steps">

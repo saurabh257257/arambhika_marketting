@@ -3,7 +3,7 @@
 Saurabh (21 Dec 2026): the key points narrated in different Indian languages so people across India relate.
 Plan: 2 English videos a day and 2 in local languages (Hindi most days, the other slot rotates through
 Marathi, Gujarati, Tamil, Telugu, Kannada, Bengali and Punjabi). Product names, sizes, specs and SKUs stay in
-English on screen. No prices, ever.
+English on screen. Claude never writes prices; an auto video's price tag is drawn from the website price.
 
 script() asks Claude (a small, cheap call, about 1 US cent) to write, for each picture, the 3 on-screen lines in the
 language and one short spoken sentence for the voice-over. tts.py turns the spoken sentences into speech.
@@ -120,11 +120,13 @@ many seconds it is on screen. Return for each picture, in the same order:
 Also return:
 - cta: one short spoken closing line (at most 9 words) asking people to WhatsApp or call for a quote. {say_rule}
 - title: a catchy YouTube title in {lang_name} (at most 60 characters), product names in English letters.
-Rules: never mention a price, rate, discount or money. Do not invent facts, sizes or claims: use only what the
-lines say. Keep SKU codes, sizes and units (mm, AWG, 18650) exactly as given."""
+Rules: never mention a price, rate, discount or money (the price is shown on screen separately, exactly as the
+website lists it). Do not invent facts, sizes or claims: use only what the lines say. Keep sizes and units (mm, AWG,
+18650) exactly as given. Never say how many parts or products there are (a battery pack uses many more parts than
+one video shows): say "these parts", "complete battery pack parts" and the like instead."""
 
 SCREEN_EN = ""
-SCREEN_LOCAL = (" in {lang_name} script, BUT keep product names, sizes, specs, units and SKU codes in English letters "
+SCREEN_LOCAL = (" in {lang_name} script, BUT keep product names, sizes, specs and units in English letters "
                 "exactly as given (for example 'Nickel Strip 8 mm x 0.15 mm' stays in English)")
 SAY_EN = "Write it in natural Indian English."
 SAY_LOCAL = ("Write it fully in {lang_name} script so the voice reads it right: write English trade words the way "
