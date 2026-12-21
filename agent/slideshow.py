@@ -571,6 +571,9 @@ def motion_window(kind: str, p: float) -> tuple[float, float, float]:
     """Centre (0..1 of the canvas) and zoom for one moment of a slide. zoom 1 = whole canvas, OVERSCAN = 1:1."""
     p = ease(p) * 0.6 + p * 0.4          # keeps moving all the time (no slow ease at the ends)
     z0, z1 = 1.0, OVERSCAN
+    if kind == "punch_in":   # the opening: most of the zoom in the first moment, then a slow push
+        q = ease(min(1.0, p * 4)) * 0.7 + p * 0.3
+        return 0.5, 0.5, z0 + (z1 - z0) * q
     if kind == "zoom_in":
         return 0.5, 0.5, z0 + (z1 - z0) * p
     if kind == "zoom_out":
@@ -710,6 +713,12 @@ def build(job: dict) -> list[Slide]:
                             MOTIONS[(k + shift) % len(MOTIONS)],
                             detail_card(it.get("lines") or [], code, it.get("price") or "", bool(it.get("premium"))),
                             at, lengths[k]))
+        if k == 0 and job.get("hook"):   # strong first 2 seconds: quick punch-in, every line up within 0.6 s
+            first = slides[-1]
+            first.motion = "punch_in"
+            for piece in first.pieces:
+                piece.start = round(piece.start * 0.4, 3)
+                piece.dur = min(piece.dur, 0.3)
         at += lengths[k]
     bg, pieces = end_card(job.get("phone") or "93155 45821", job.get("website") or "www.arambhika.com", code)
     slides.append(Slide(None, "", pieces, at, end, still=bg, pulse=pieces[-3] if len(pieces) >= 3 else None))

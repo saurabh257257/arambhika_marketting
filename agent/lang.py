@@ -120,6 +120,10 @@ many seconds it is on screen. Return for each picture, in the same order:
 Also return:
 - cta: one short spoken closing line (at most 9 words) asking people to WhatsApp or call for a quote. {say_rule}
 - title: a catchy YouTube title in {lang_name} (at most 60 characters), product names in English letters.
+- description: 1 or 2 short sentences in {lang_name} for the YouTube description saying what the video shows,
+  product names in English letters.
+- hashtags: 3 to 5 short hashtags (without #) that {lang_name}-speaking buyers would search, in {lang_name} script
+  or common English trade words; no spaces inside a hashtag.
 Rules: never mention a price, rate, discount or money (the price is shown on screen separately, exactly as the
 website lists it). Do not invent facts, sizes or claims: use only what the lines say. Keep sizes and units (mm, AWG,
 18650) exactly as given. Never say how many parts or products there are (a battery pack uses many more parts than
@@ -143,8 +147,10 @@ SCRIPT_SCHEMA = {
             "required": ["lines", "say"], "additionalProperties": False}},
         "cta": {"type": "string"},
         "title": {"type": "string"},
+        "description": {"type": "string"},
+        "hashtags": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["slides", "cta", "title"],
+    "required": ["slides", "cta", "title", "description", "hashtags"],
     "additionalProperties": False,
 }
 WORDS_PER_SECOND = 2.2
@@ -206,4 +212,6 @@ async def script(slides: list[dict], seconds: list[float], code: str) -> dict:
         lines = [_clean(new, 60) if old else "" for new, old in zip(lines, orig)]
         lines = [new or old for new, old in zip(lines, orig)]      # never lose a line
         out.append({"lines": lines, "say": _clean(g.get("say"), 200)})
-    return {"slides": out, "cta": _clean(data.get("cta"), 120), "title": _clean(data.get("title"), 80), "by": "claude"}
+    tags = [_clean(t, 40).lstrip("#").replace(" ", "") for t in (data.get("hashtags") or []) if isinstance(t, str)]
+    return {"slides": out, "cta": _clean(data.get("cta"), 120), "title": _clean(data.get("title"), 80),
+            "description": _clean(data.get("description"), 400), "hashtags": [t for t in tags if t][:5], "by": "claude"}

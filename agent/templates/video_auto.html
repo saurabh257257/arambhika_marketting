@@ -40,6 +40,27 @@
   </tbody></table>{% endif %}
 </section>
 
+<section class="card" id="results">
+  <div class="row between"><h2>What gets views</h2>
+    <form method="post" action="/videos/auto/results/refresh"><button class="small">Update numbers now</button></form></div>
+  <p class="muted small">Every morning the views, likes and watch time of each auto video are read from YouTube and averaged by language, type, post time, opening, music and premium. Plain counting, no AI, no cost. A video counts after 2 days; a choice needs 3 videos.
+    {% if results.updated %}Last read {{ results.updated }}.{% endif %} {% if results.note %}<span class="held">{{ results.note }}</span>{% endif %}</p>
+  {% if results.suggestions %}<div class="plan">{% for g in results.suggestions %}
+    <div class="pitem"><div>{{ g.text }}</div>
+      <form method="post" action="/videos/auto/suggestion" class="row"><input type="hidden" name="key" value="{{ g.key }}">
+        {% if not g.info %}<button class="small primary" name="action" value="accept">Accept</button>{% endif %}
+        <button class="small" name="action" value="dismiss">{{ 'OK' if g.info else 'Dismiss' }}</button></form></div>
+  {% endfor %}</div>{% endif %}
+  {% if not results.videos %}<p class="muted">No results yet: they show once auto videos have been on YouTube for 2 days{% if results.fresh %} ({{ results.fresh }} still too new){% endif %}.</p>
+  {% else %}
+  <p class="small">{{ results.videos }} videos · on average {{ results.overall.views or 0 }} views, {{ results.overall.likes or 0 }} likes{% if results.overall.watch_pct %}, {{ results.overall.watch_pct }}% watched{% endif %}.</p>
+  <div class="restabs">{% for t in results.tables %}
+    <table class="hist"><thead><tr><th>{{ t.heading }}</th><th>Videos</th><th>Avg views</th><th>Avg likes</th><th>Watched</th></tr></thead><tbody>
+    {% for l in t.lines %}<tr{% if not l.enough %} class="muted"{% endif %}><td>{{ l.label }}</td><td>{{ l.videos }}</td><td>{{ l.views }}</td><td>{{ l.likes }}</td><td>{% if l.watch_pct is not none %}{{ l.watch_pct }}%{% else %}-{% endif %}</td></tr>{% endfor %}
+    </tbody></table>{% endfor %}</div>
+  {% endif %}
+</section>
+
 {% include "_auto_posting.html" %}
 {% include "_auto_settings.html" %}
 {% endblock %}

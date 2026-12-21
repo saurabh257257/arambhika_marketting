@@ -68,7 +68,8 @@ def init() -> None:
         for col in ("ad_status", "ad_error", "ad_facts", "source", "price", "images", "hold", "hold_look",
                     "product_ids", "avatar_id", "engine",
                     "slides", "music", "per", "progress",   # Non-AI picture videos (nonai.py), source='slides'
-                    "lang", "voice"):                         # their language (lang.py) and voice-over on/off
+                    "lang", "voice",                          # their language (lang.py) and voice-over on/off
+                    "opts"):                                   # JSON: auto video options (hook, target seconds)
             if col not in cols:
                 c.execute(f"ALTER TABLE videos ADD COLUMN {col} TEXT DEFAULT ''")
 

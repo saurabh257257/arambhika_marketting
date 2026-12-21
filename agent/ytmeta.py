@@ -57,7 +57,10 @@ def _contact() -> tuple[str, str]:
 
 def _tag(word: str) -> str:
     """'#Nickel strip 8mm' -> 'NickelStrip8mm'. Letters and digits only (any script)."""
-    parts = re.split(r"[^\w]+", word.replace("_", " "))
+    # keep letters, digits and the vowel signs of Indian scripts (category M); everything else splits words
+    import unicodedata
+    word = "".join(ch if unicodedata.category(ch)[0] in "LNM" else " " for ch in word)
+    parts = word.split()
     parts = [p for p in parts if p]
     if not parts:
         return ""

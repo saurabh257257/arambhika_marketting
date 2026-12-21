@@ -106,11 +106,13 @@ def clean_line(text: str) -> str:
 # ---------- create ----------
 
 def create(title: str, description: str, hashtags: str, slides: list[dict], uploads: list[bytes], music: str,
-           per: int, language: str = "en", voice: bool = True) -> int:
+           per: int, language: str = "en", voice: bool = True, hook: bool = False, target: float = 0) -> int:
     """Save the request. slides: [{"kind": "product", "id": ..., "lines": [..]} or {"kind": "upload", "index": n,
     "lines": [..]}] in the order he set; uploads are the files the "upload" slides point to.
     language: the language of the on-screen text and voice-over (lang.LANGS); his English lines are put into it.
     voice: add a spoken voice-over (needs the Google voice key; without it the video is made without voice).
+    hook: a fast first 2 seconds (the first text pops at once, quick zoom). target: aim for this many seconds
+    with the voice-over (30 s stays the hard limit). Both used by the auto videos.
     The caller starts make(vid) in the background."""
     from . import studio, ytmeta
     title = " ".join(title.split())[:ytmeta.TITLE_MAX]
@@ -140,11 +142,12 @@ def create(title: str, description: str, hashtags: str, slides: list[dict], uplo
     with db.connect() as c:
         vid = c.execute(
             "INSERT INTO videos(day,product_id,product_name,title,script,description,tags,status,source,price,images,"
-            "product_ids,slides,music,per,progress,lang,voice,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "product_ids,slides,music,per,progress,lang,voice,opts,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (today, product_ids[0] if product_ids else "", name[:120], title, "", description.strip()[:4500],
              json.dumps(tags), "making", SOURCE, "", "[]", json.dumps(product_ids), json.dumps(plan), music, str(per),
-             "0", lang.valid(language), "1" if voice else "0", db.iso(), db.iso())).lastrowid
+             "0", lang.valid(language), "1" if voice else "0",
+             json.dumps({"hook": bool(hook), "target": float(target or 0)}), db.iso(), db.iso())).lastrowid
     d = video.images_dir(vid)
     d.mkdir(parents=True, exist_ok=True)
     for p in plan:
@@ -257,6 +260,13 @@ async def make(vid: int) -> None:
                    "per": int(v["per"] or DEFAULT_PER), "music": str(music) if music else "",
                    "phone": s.get("ad_phone") or "93155 45821", "website": s.get("ad_website") or "www.arambhika.com",
                    "shift": vid % 6, "lang": code}
+            try:
+                opts = json.loads(v["opts"] or "{}")
+            except (ValueError, TypeError, KeyError, IndexError):
+                opts = {}
+            job["hook"] = bool(opts.get("hook"))
+            if opts.get("target"):
+                job["target"] = float(opts["target"])
             notes = [f"{missing} picture(s) could not be loaded and were left out."] if missing else []
             notes += await _language_and_voice(vid, v, job, work, code, (v["voice"] or "1") != "0")
             (work / "job.json").write_text(json.dumps(job))
@@ -298,11 +308,18 @@ async def _language_and_voice(vid: int, v: Any, job: dict, work: Path, code: str
     for sl, t in zip(slides, text["slides"]):
         sl["lines"] = t["lines"]
     if code != "en" and text.get("title") and not lang.has_indic(v["title"] or ""):
+        # title, description and hashtags in the video's language, the English product words kept beside them
         from . import ytmeta
         title = ytmeta.final_title(f"{text['title']} | {v['title'] or v['product_name']}")
-        tags = json.loads((video.get(vid) or v)["tags"] or "[]")
-        tags = ytmeta.clean_tags([*tags[:12], lang.name(code), f"BatteryParts{lang.name(code)}"])
-        video.update(vid, title=title[:100], tags=json.dumps(tags))
+        now = video.get(vid) or v
+        tags = json.loads(now["tags"] or "[]")
+        tags = ytmeta.clean_tags([*tags[:10], *(text.get("hashtags") or [])[:4], lang.name(code),
+                                  f"BatteryParts{lang.name(code)}"])
+        fields = {"title": title[:100], "tags": json.dumps(tags)}
+        desc = now["description"] or ""
+        if text.get("description") and not lang.has_indic(desc):
+            fields["description"] = (text["description"] + "\n\n" + desc)[:4500]
+        video.update(vid, **fields)
     if not voice:
         return notes
     if not tts.ready():
@@ -322,7 +339,10 @@ async def _language_and_voice(vid: int, v: Any, job: dict, work: Path, code: str
             f = work / "say_end.wav"
             end_clip = await tts.speak(text["cta"], code, f)
             job["voice_end"] = str(f)
-        lengths, end, tempo = slideshow.fit_lengths(per, clips, end_clip)
+        target = float(job.get("target") or 0)
+        lengths, end, tempo = slideshow.fit_lengths(per, clips, end_clip, limit=target or slideshow.SAFE_TOTAL)
+        if target and tempo >= slideshow.MAX_TEMPO:   # the voice does not fit the short target: allow up to 30 s
+            lengths, end, tempo = slideshow.fit_lengths(per, clips, end_clip)
         for sl, ln in zip(slides, lengths):
             sl["length"] = ln
         job["end"], job["tempo"] = end, tempo

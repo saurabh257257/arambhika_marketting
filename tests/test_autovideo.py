@@ -395,3 +395,85 @@ def test_price_tag_and_premium_header_are_drawn(tmp_path):
                        "premium": True}], "per": 5, "lang": "hi"}
     frame = slideshow.still(job, 3.0)
     assert frame.size == (slideshow.W, slideshow.H)
+
+
+def test_openings_rotate_and_videos_aim_for_20_seconds():
+    _setup(n_copies=3)
+    autovideo.top_up()
+    for _ in range(4):
+        autovideo.skip(_planned_id())
+    with db.connect() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM auto_plan ORDER BY id")]
+    assert {r["opening"] for r in rows} >= {"product", "question"}          # varied, so they can be compared
+    for r in rows:
+        n = len(json.loads(r["slides"]))
+        assert n * r["per"] + 2 <= 20 or r["per"] == min(nonai.PER_CHOICES)
+        first = json.loads(r["slides"])[0]
+        assert bool(first.get("price")) == (r["opening"] == "product")
+    db.set_setting("auto_opening_pref", "benefit")
+    picks = [autovideo._opening("showcase", random.Random(i)) for i in range(40)]
+    assert picks.count("benefit") > 15
+
+
+def test_hook_makes_first_slide_punch_in_fast(tmp_path):
+    from PIL import Image
+    from agent import slideshow
+    pic = tmp_path / "p.jpg"
+    Image.new("RGB", (500, 500), (10, 120, 200)).save(pic)
+    job = {"slides": [{"path": str(pic), "lines": ["Kapton Tape", "Size 25 mm", "Film tape"], "price": "₹99 / pc"}] * 2,
+           "per": 4, "lang": "en", "hook": True}
+    slides = slideshow.build(job)
+    assert slides[0].motion == "punch_in" and max(p.start for p in slides[0].pieces) <= 0.4
+    assert slides[1].motion != "punch_in"
+    assert slideshow.motion_window("punch_in", 0.25)[2] > slideshow.motion_window("zoom_in", 0.25)[2]
+
+
+def test_indian_script_hashtags_keep_their_vowel_signs():
+    from agent import ytmeta
+    assert ytmeta._tag("बैटरी पार्ट्स") == "बैटरीपार्ट्स" and ytmeta._tag("#Nickel strip 8mm") == "NickelStrip8mm"
+
+
+def test_results_report_averages_by_tag_and_suggestion_changes_a_slot(monkeypatch):
+    from agent import youtube, ytstats
+    _setup(n_copies=3)
+    with db.connect() as c:
+        c.execute("DELETE FROM auto_plan")
+    now = db.now()
+    views = {"hi": 300, "en": 50, "ta": 40}
+    n = 0
+    for code, v in views.items():
+        for k in range(3):
+            at = (now - timedelta(days=3 + k)).astimezone(config.TZ).replace(hour=13 if code == "hi" else 9, minute=0)
+            p = autovideo.plan_one("showcase", at, random.Random(n), used=set(), language=code)
+            pid = autovideo._insert(p)
+            vid = nonai.create(p["title"], p["description"], "", p["slides"], [], p["music"], p["per"], language=code)
+            _make_ready(vid)
+            video.update(vid, youtube_id=f"yt{n}", status="published")
+            with db.connect() as c:
+                c.execute("UPDATE auto_plan SET status='made', video_id=? WHERE id=?", (vid, pid))
+                c.execute("INSERT INTO video_posts(video_id,platform,post_at,status,created_at) VALUES(?,?,?,?,?)",
+                          (vid, "youtube", db.iso(at.astimezone(timezone.utc)), "posted", db.iso()))
+            n += 1
+    by_id = {f"yt{i}": v for i, v in enumerate(x for x in views.values() for _ in range(3))}
+
+    async def stats(ids):
+        return {i: {"viewCount": str(by_id[i]), "likeCount": "2", "commentCount": "0"} for i in ids}
+
+    async def watch(ids, start, end):
+        raise PermissionError("Reconnect YouTube once to allow watch time (Analytics)")
+    monkeypatch.setattr(youtube, "stats", stats)
+    monkeypatch.setattr(youtube, "watch_time", watch)
+    note = asyncio.run(ytstats.refresh())
+    assert "Reconnect" in note
+    rep = ytstats.report()
+    assert rep["videos"] == 9
+    langs = next(t for t in rep["tables"] if t["dim"] == "lang")["lines"]
+    assert langs[0]["label"] == "Hindi" and langs[0]["views"] == 300
+    sugg = [s for s in rep["suggestions"] if s["dim"] == "lang"]
+    assert sugg and sugg[0]["value"] == "hi" and sugg[0]["slot"] == "09:00"
+    page = _client().get("/videos/auto")
+    assert "What gets views" in page.text and "Accept" in page.text
+    r = _client().post("/videos/auto/suggestion", data={"key": sugg[0]["key"], "action": "accept"}, follow_redirects=False)
+    assert r.status_code == 303
+    assert autovideo.lang_slots()[0] == "hi"
+    assert sugg[0]["key"] not in {s["key"] for s in ytstats.suggestions()}
