@@ -67,7 +67,8 @@ def init() -> None:
         # pictures (file names under images_dir), hold = presenter holds the product, hold_look = that HeyGen look.
         for col in ("ad_status", "ad_error", "ad_facts", "source", "price", "images", "hold", "hold_look",
                     "product_ids", "avatar_id", "engine",
-                    "slides", "music", "per", "progress"):   # Non-AI picture videos (nonai.py), source='slides'
+                    "slides", "music", "per", "progress",   # Non-AI picture videos (nonai.py), source='slides'
+                    "lang", "voice"):                         # their language (lang.py) and voice-over on/off
             if col not in cols:
                 c.execute(f"ALTER TABLE videos ADD COLUMN {col} TEXT DEFAULT ''")
 

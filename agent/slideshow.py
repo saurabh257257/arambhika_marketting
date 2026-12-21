@@ -1,18 +1,23 @@
-"""Non-AI picture Shorts: turn a few pictures into a vertical 1080x1920 video with moving pictures, flashes,
-slide transitions, text that fades in, the brand strips and background music. Pillow draws the frames and
+"""Non-AI picture Shorts: turn a few pictures into a bright vertical 1080x1920 video with fast moves, pop-in text,
+flashes and slide changes, the brand strips, music and (when given) a voice-over. Pillow draws the frames and
 ffmpeg encodes them: no Claude, no HeyGen, no cost.
 
 It runs as its own low-priority process so the dashboard and WhatsApp replies stay quick on the 1 CPU server:
     python -m agent.slideshow job.json
-job.json: {"out", "progress", "slides": [{"path", "lines": [3 strings]}], "per", "music", "phone", "website", "shift"}
+job.json: {"out", "progress", "slides": [{"path", "lines": [3 strings], "length"?, "voice"?: wav}],
+           "per", "music", "phone", "website", "shift", "lang", "end"?, "voice_end"?: wav, "tempo"?}
 The progress file gets a number from 0 to 100 while it works.
 
+Look (Saurabh, 21 Dec 2026: "a bit dull"): bold colour backgrounds that change every picture, the picture on a
+white card, line 1 big and white, line 2 as ONE big spec in a yellow label, line 3 a small detail, quick moves,
+a progress bar, and a strong green WhatsApp end card with the number big.
 Layout:
-  top strip      white: logo left, website right
-  middle         the picture over a soft blurred copy of itself, slowly zooming or panning; its 3 detail lines
-                 fade in one after another in a dark card near the bottom
+  top strip      white: logo left, website right, colour line under it
+  middle         colour background + picture card (moving), the 3 lines below the card
   bottom strip   dark: WhatsApp / Call and the number
-  end card       last 2 seconds: "WhatsApp / Call", the number and the website, big
+  end card       last 2 to 4 seconds: "Order on WhatsApp" (in the video's language), the number and the website
+Text in Indian languages: Poppins has Hindi/Marathi letters; other scripts use Noto Sans, with English words in
+Poppins in the same line (product names and sizes stay in English).
 """
 from __future__ import annotations
 
@@ -26,38 +31,67 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
+from . import lang as langs
+
 BRAND = Path(__file__).parent / "static" / "brand"
 LOGO = BRAND / "logo.png"
 FONT_REG = BRAND / "Poppins-Regular.ttf"
 FONT_MED = BRAND / "Poppins-Medium.ttf"
-FONT_BOLD = BRAND / "Poppins-SemiBold.ttf"
+FONT_SEMI = BRAND / "Poppins-SemiBold.ttf"
+FONT_BOLD = BRAND / "Poppins-Bold.ttf"
+FONT_BLACK = BRAND / "Poppins-ExtraBold.ttf"
 
 W, H = 1080, 1920
 FPS = 30
-TOP_H = 170
-BOTTOM_H = 170
+TOP_H = 150
+BOTTOM_H = 160
 MID_Y = TOP_H
-MID_H = H - TOP_H - BOTTOM_H          # 1580
-OVERSCAN = 1.12                       # pictures are drawn a little bigger so they can zoom without going soft
+MID_H = H - TOP_H - BOTTOM_H          # 1610
+OVERSCAN = 1.16                       # the scene is drawn bigger so it can zoom and pan without going soft
 MAX_SECONDS = 30.0                    # Saurabh: no video longer than 30 seconds
-END_SECONDS = 2.0                     # contact card at the end
+SAFE_TOTAL = 29.6                     # what we aim for, so rounding never passes 30
+END_SECONDS = 2.0                     # contact card at the end (longer when the closing line is spoken)
+END_MAX = 4.0
 MIN_PER = 2.0                         # seconds per picture at the least
 MAX_PICTURES = 12
-TRANSITION = 0.5                      # seconds a slide or flash transition takes
+TRANSITION = 0.32                     # seconds a slide or flash transition takes (quick)
+VOICE_LEAD = 0.2                      # the voice starts this long after its picture appears
+MAX_TEMPO = 1.3                       # voice may be sped up this much to fit 30 seconds
 
-INK = (33, 37, 41)
+INK = (20, 24, 30)
 ACCENT = (43, 95, 142)
-BAR = (30, 34, 38)
+BAR = (22, 26, 30)
 BAR_SUB = (190, 200, 210)
 WA_GREEN = (37, 211, 102)
-PAGE = (240, 242, 245)
+WA_DARK = (7, 94, 84)
+SPEC_BG = (255, 214, 0)              # the big spec label
+WHITE = (255, 255, 255)
 
+# bold background pairs (top colour, bottom colour); a new one for every picture
+PALETTE = [
+    ((255, 94, 20), (255, 166, 0)),      # orange
+    ((0, 98, 230), (0, 190, 255)),       # blue
+    ((122, 40, 220), (224, 40, 140)),    # purple to pink
+    ((0, 150, 110), (0, 205, 150)),      # green
+    ((220, 30, 60), (255, 110, 70)),     # red
+    ((0, 120, 140), (0, 190, 200)),      # teal
+]
 MOTIONS = ("zoom_in", "pan_right", "zoom_out", "pan_up", "pan_left", "zoom_in_up")
-TRANSITIONS = ("slide_left", "flash", "slide_up", "flash")
+TRANSITIONS = ("slide_left", "flash", "slide_up", "zoom")
 
 
 def font(path: Path, size: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(str(path), size)
+    return _font(str(path), int(size))
+
+
+_fonts: dict = {}
+
+
+def _font(path: str, size: int) -> ImageFont.FreeTypeFont:
+    key = (path, size)
+    if key not in _fonts:
+        _fonts[key] = ImageFont.truetype(path, size)
+    return _fonts[key]
 
 
 def timing(n: int, per: float) -> tuple[float, float]:
@@ -67,18 +101,93 @@ def timing(n: int, per: float) -> tuple[float, float]:
     return per, round(n * per + END_SECONDS, 2)
 
 
+def fit_lengths(per: float, clips: list[float | None], end_clip: float | None = None,
+                limit: float = SAFE_TOTAL) -> tuple[list[float], float, float]:
+    """Seconds for each picture and the end card, and how much to speed the voice up (tempo), so every spoken
+    sentence fits its picture and the whole video stays under 30 seconds. clips: voice length per picture or None."""
+    n = max(1, len(clips))
+    per = max(MIN_PER, min(float(per or 4), (limit - END_SECONDS) / n))
+    tempo = 1.0
+    while True:
+        lengths = [max(per, c / tempo + VOICE_LEAD + 0.3) if c else per for c in clips]
+        end = min(END_MAX, max(END_SECONDS, end_clip / tempo + 0.7)) if end_clip else END_SECONDS
+        if sum(lengths) + end <= limit or tempo >= MAX_TEMPO:
+            break
+        tempo = round(min(MAX_TEMPO, tempo + 0.05), 2)
+    total = sum(lengths) + end
+    if total > limit:   # still too long at the fastest voice: shorten everything evenly (voice is cut at the edge)
+        end = END_SECONDS
+        k = (limit - end) / sum(lengths)
+        lengths = [max(MIN_PER, x * k) for x in lengths]
+        if sum(lengths) + end > limit:
+            lengths = [(limit - end) / n] * n
+    return [round(x, 3) for x in lengths], round(end, 3), tempo
+
+
 def ease(p: float) -> float:
     p = min(1.0, max(0.0, p))
     return p * p * (3 - 2 * p)
 
 
-# ---------- drawing that happens once ----------
+def back_out(p: float) -> float:
+    """Overshoots a little and settles: a "pop"."""
+    p = min(1.0, max(0.0, p))
+    s = 1.9
+    p -= 1
+    return p * p * ((s + 1) * p + s) + 1
 
-def wrap(draw: ImageDraw.ImageDraw, text: str, f: ImageFont.FreeTypeFont, width: int, max_lines: int) -> list[str]:
+
+# ---------- text in any of our languages ----------
+
+class Face:
+    """A font for one language: Poppins for English (and Hindi/Marathi), Noto Sans for the other Indian scripts,
+    switching font inside a line where English words sit between Indian ones."""
+
+    def __init__(self, path: Path, size: int, code: str = "en", bold: bool = True):
+        self.latin = font(path, size)
+        alt = langs.script_font(code, bold)
+        self.indic = font(alt, size) if alt and alt.exists() else None
+        self.size = size
+        fonts = [self.latin] + ([self.indic] if self.indic else [])
+        self.ascent = max(f.getmetrics()[0] for f in fonts)
+        self.descent = max(f.getmetrics()[1] for f in fonts)
+
+    def runs(self, text: str) -> list[tuple[str, ImageFont.FreeTypeFont]]:
+        if not self.indic:
+            return [(text, self.latin)]
+        out: list[list] = []
+        for ch in text:
+            f = self.indic if langs.is_indic_char(ch) else self.latin
+            if ch == " " and out:        # a space stays with the run before it
+                out[-1][0] += ch
+            elif out and out[-1][1] is f:
+                out[-1][0] += ch
+            else:
+                out.append([ch, f])
+        return [(t, f) for t, f in out]
+
+    def length(self, text: str) -> float:
+        return sum(f.getlength(t) for t, f in self.runs(text))
+
+    @property
+    def line_h(self) -> int:
+        return int((self.ascent + self.descent) * 1.08)
+
+    def draw(self, d: ImageDraw.ImageDraw, xy: tuple[float, float], text: str, fill, stroke: int = 0,
+             stroke_fill=None) -> None:
+        """xy = left, top of the line box."""
+        x, y = xy
+        base = y + self.ascent
+        for t, f in self.runs(text):
+            d.text((x, base), t, font=f, fill=fill, anchor="ls", stroke_width=stroke, stroke_fill=stroke_fill)
+            x += f.getlength(t)
+
+
+def wrap(face: Face, text: str, width: int, max_lines: int) -> list[str]:
     words, lines, cur = text.split(), [], ""
     for w in words:
         test = f"{cur} {w}".strip()
-        if draw.textlength(test, font=f) <= width or not cur:
+        if face.length(test) <= width or not cur:
             cur = test
         else:
             lines.append(cur)
@@ -87,16 +196,70 @@ def wrap(draw: ImageDraw.ImageDraw, text: str, f: ImageFont.FreeTypeFont, width:
         lines.append(cur)
     if len(lines) > max_lines:
         lines = lines[:max_lines]
-        while lines[-1] and draw.textlength(lines[-1] + "…", font=f) > width:
+        while lines[-1] and face.length(lines[-1] + "…") > width:
             lines[-1] = lines[-1][:-1]
         lines[-1] = lines[-1].rstrip() + "…"
     return lines
 
 
-def fit_font(draw, text: str, path: Path, size: int, width: int, smallest: int) -> ImageFont.FreeTypeFont:
-    while size > smallest and draw.textlength(text, font=font(path, size)) > width:
-        size -= 2
-    return font(path, size)
+def fit_face(text: str, path: Path, size: int, width: int, smallest: int, code: str = "en",
+             max_lines: int = 1) -> Face:
+    """The biggest size (down to smallest) where the text fits in max_lines lines of this width."""
+    while True:
+        f = Face(path, size, code)
+        words = text.split()
+        longest = max((f.length(w) for w in words), default=0)
+        if size <= smallest or (len(wrap(f, text, width, 99)) <= max_lines and longest <= width):
+            return f
+        size -= 4
+
+
+def text_block(text: str, face: Face, width: int, max_lines: int, fill, stroke: int = 0, stroke_fill=None,
+               align: str = "center") -> Image.Image:
+    rows = wrap(face, text, width, max_lines)
+    lh = face.line_h
+    w = int(max(face.length(r) for r in rows)) + 2 * stroke + 4
+    im = Image.new("RGBA", (w, lh * len(rows) + 2 * stroke + 6), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    for i, r in enumerate(rows):
+        rw = face.length(r)
+        x = stroke + ((w - 2 * stroke - rw) / 2 if align == "center" else 0)
+        face.draw(d, (x, stroke + i * lh), r, fill, stroke, stroke_fill)
+    return im
+
+
+# ---------- drawing that happens once ----------
+
+def gradient(size: tuple[int, int], top, bottom, diagonal: bool = True) -> Image.Image:
+    """A smooth colour gradient, made small and stretched (cheap)."""
+    w, h = max(2, size[0] // 8), max(2, size[1] // 8)
+    g = Image.new("RGB", (w, h))
+    px = g.load()
+    for y in range(h):
+        for x in range(w):
+            p = (y / (h - 1)) * 0.8 + (x / (w - 1)) * 0.2 if diagonal else y / (h - 1)
+            px[x, y] = tuple(int(a + (b - a) * p) for a, b in zip(top, bottom))
+    return g.resize(size, Image.BILINEAR)
+
+
+def decorate(bg: Image.Image, seed: int) -> Image.Image:
+    """Big soft light circles and a few diagonal stripes, so the colour is not flat."""
+    w, h = bg.size
+    layer = Image.new("L", (w // 4, h // 4), 0)
+    d = ImageDraw.Draw(layer)
+    spots = [(0.85, 0.12, 0.38), (0.1, 0.55, 0.3), (0.9, 0.9, 0.42), (0.2, 0.05, 0.2)]
+    for k, (cx, cy, r) in enumerate(spots):
+        cx = (cx + 0.13 * seed * (k + 1)) % 1.0
+        R = r * w / 4
+        d.ellipse((cx * w / 4 - R, cy * h / 4 - R, cx * w / 4 + R, cy * h / 4 + R), fill=70 - k * 10)
+    layer = layer.filter(ImageFilter.GaussianBlur(10)).resize((w, h), Image.BILINEAR)
+    out = Image.composite(Image.new("RGB", (w, h), WHITE), bg, layer.point(lambda v: v // 2))
+    stripes = Image.new("L", (w, h), 0)
+    d = ImageDraw.Draw(stripes)
+    for k in range(-2, 9):
+        x = k * 220 + (seed % 3) * 60
+        d.polygon([(x, h), (x + 90, h), (x + 90 + h * 0.45, 0), (x + h * 0.45, 0)], fill=22)
+    return Image.composite(Image.new("RGB", (w, h), WHITE), out, stripes)
 
 
 def top_strip(website: str) -> Image.Image:
@@ -104,12 +267,21 @@ def top_strip(website: str) -> Image.Image:
     d = ImageDraw.Draw(im)
     if LOGO.exists():
         logo = Image.open(LOGO).convert("RGBA")
-        logo.thumbnail((520, 108))
-        im.paste(logo, (36, (TOP_H - logo.height) // 2), logo)
-    f = fit_font(d, website, FONT_MED, 40, 440, 26)
-    tw = d.textlength(website, font=f)
-    d.text((W - 40 - tw, TOP_H // 2), website, font=f, fill=ACCENT, anchor="lm")
-    d.rectangle((0, TOP_H - 6, W, TOP_H), fill=ACCENT)
+        logo.thumbnail((500, 98))
+        im.paste(logo, (34, (TOP_H - 8 - logo.height) // 2), logo)
+    f = Face(FONT_SEMI, 40)
+    while f.size > 26 and f.length(website) > 440:
+        f = Face(FONT_SEMI, f.size - 2)
+    tw = f.length(website)
+    f.draw(d, (W - 38 - tw, (TOP_H - 8) / 2 - f.line_h / 2), website, ACCENT)
+    stripe = Image.new("RGB", (W, 8))
+    for x in range(W):   # left to right: orange, pink, blue
+        p = x / (W - 1)
+        a, b = ((255, 94, 20), (224, 40, 140)) if p < 0.5 else ((224, 40, 140), (0, 140, 255))
+        q = p * 2 if p < 0.5 else p * 2 - 1
+        stripe.putpixel((x, 0), tuple(int(u + (v - u) * q) for u, v in zip(a, b)))
+    stripe = stripe.crop((0, 0, W, 1)).resize((W, 8))
+    im.paste(stripe, (0, TOP_H - 8))
     return im
 
 
@@ -121,7 +293,6 @@ def wa_badge(size: int) -> Image.Image:
     d.ellipse((0, 0, s - 1, s - 1), fill=WA_GREEN)
     hand = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     d = ImageDraw.Draw(hand)
-    # handset: a thick curve from the ear piece (top left) to the mouth piece (bottom right)
     w = s // 9
     r0 = s * 0.25
     box = (s / 2 - r0, s / 2 - r0, s / 2 + r0, s / 2 + r0)
@@ -131,7 +302,7 @@ def wa_badge(size: int) -> Image.Image:
         cx, cy = s / 2 + (r0 - w / 2) * math.cos(a), s / 2 + (r0 - w / 2) * math.sin(a)
         dx, dy = s * 0.11, s * 0.065
         d.rounded_rectangle((cx - 2, cy - dy, cx + dx, cy + dy), radius=int(dy), fill="white")
-    hand = hand.rotate(45, resample=Image.BICUBIC)   # tilted like the usual phone sign
+    hand = hand.rotate(45, resample=Image.BICUBIC)
     im.alpha_composite(hand)
     return im.resize((size, size), Image.LANCZOS)
 
@@ -141,19 +312,26 @@ def bottom_strip(phone: str) -> Image.Image:
     d = ImageDraw.Draw(im)
     badge = wa_badge(96)
     label = "WhatsApp / Call"
-    fl = font(FONT_MED, 34)
-    fp = fit_font(d, phone, FONT_BOLD, 66, 700, 40)
-    width = badge.width + 28 + max(d.textlength(label, font=fl), d.textlength(phone, font=fp))
+    fl = Face(FONT_MED, 34)
+    fp = Face(FONT_BOLD, 68)
+    while fp.size > 40 and fp.length(phone) > 700:
+        fp = Face(FONT_BOLD, fp.size - 2)
+    width = badge.width + 28 + max(fl.length(label), fp.length(phone))
     x = int((W - width) / 2)
     im.paste(badge, (x, (BOTTOM_H - badge.height) // 2), badge)
     tx = x + badge.width + 28
-    d.text((tx, 50), label, font=fl, fill=BAR_SUB, anchor="lm")
-    d.text((tx, 108), phone, font=fp, fill="white", anchor="lm")
+    fl.draw(d, (tx, 22), label, BAR_SUB)
+    fp.draw(d, (tx, 58), phone, "white")
     return im
 
 
-def slide_canvas(path: str) -> Image.Image:
-    """The picture over a soft, darker, blurred copy of itself, a little bigger than the middle area."""
+CARD_Y = 0.33          # centre of the picture card, as a part of the middle height
+CARD_BOX = (900, 820)  # the biggest the picture card gets (before overscan)
+TEXT_TOP = 1010        # the lines start here (middle area pixels)
+
+
+def slide_canvas(path: str, colours: tuple, seed: int) -> Image.Image:
+    """The colour background and the picture on a white card, a little bigger than the middle area."""
     cw, ch = round(W * OVERSCAN), round(MID_H * OVERSCAN)
     src = ImageOps.exif_transpose(Image.open(path))
     src.load()
@@ -163,106 +341,160 @@ def slide_canvas(path: str) -> Image.Image:
         bg.paste(src, mask=src.split()[-1])
         src = bg
     src = src.convert("RGB")
-    # blurred background, done at quarter size so it is cheap
-    small = ImageOps.fit(src, (cw // 4, ch // 4), Image.BILINEAR)
-    small = small.filter(ImageFilter.GaussianBlur(14))
-    small = Image.blend(small, Image.new("RGB", small.size, (24, 28, 32)), 0.35)
-    canvas = small.resize((cw, ch), Image.BILINEAR)
-    # the picture itself, in the upper part so the detail card does not cover it
-    box_w, box_h = int(cw * 0.86), int(ch * 0.54)
+    canvas = decorate(gradient((cw, ch), *colours), seed)
+    pad = 26
+    box_w, box_h = int(CARD_BOX[0] * OVERSCAN) - 2 * pad, int(CARD_BOX[1] * OVERSCAN) - 2 * pad
     fg = src.copy()
     fg.thumbnail((box_w, box_h), Image.LANCZOS)
-    if fg.width < box_w * 0.75 and fg.height < box_h * 0.75:   # small picture: grow it a bit
-        k = min(box_w * 0.85 / fg.width, box_h * 0.85 / fg.height)
-        fg = fg.resize((int(fg.width * k), int(fg.height * k)), Image.LANCZOS)
-    x, y = (cw - fg.width) // 2, int(ch * 0.355 - fg.height / 2)
-    shadow = Image.new("L", (fg.width + 80, fg.height + 80), 0)
-    ImageDraw.Draw(shadow).rounded_rectangle((40, 40, 40 + fg.width, 40 + fg.height), 24, fill=120)
-    shadow = shadow.filter(ImageFilter.GaussianBlur(18))
-    canvas.paste((0, 0, 0), (x - 40, y - 28), shadow)
-    mask = Image.new("L", fg.size, 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, fg.width - 1, fg.height - 1), 22, fill=255)
-    canvas.paste(fg, (x, y), mask)
+    if fg.width < box_w * 0.8 and fg.height < box_h * 0.8:   # small picture: grow it
+        k = min(box_w * 0.9 / fg.width, box_h * 0.9 / fg.height)
+        fg = fg.resize((max(1, int(fg.width * k)), max(1, int(fg.height * k))), Image.LANCZOS)
+    card_w, card_h = fg.width + 2 * pad, fg.height + 2 * pad
+    x, y = (cw - card_w) // 2, int(ch * CARD_Y - card_h / 2)
+    shadow = Image.new("L", (card_w + 100, card_h + 100), 0)
+    ImageDraw.Draw(shadow).rounded_rectangle((50, 50, 50 + card_w, 50 + card_h), 40, fill=150)
+    shadow = shadow.resize((shadow.width // 4, shadow.height // 4)).filter(ImageFilter.GaussianBlur(6)).resize(shadow.size)
+    canvas.paste((0, 0, 0), (x - 50, y - 30), shadow)
+    card = Image.new("L", (card_w, card_h), 0)
+    ImageDraw.Draw(card).rounded_rectangle((0, 0, card_w - 1, card_h - 1), 40, fill=255)
+    canvas.paste(WHITE, (x, y), card)
+    canvas.paste(fg, (x + pad, y + pad))
     return canvas
 
 
 @dataclass
 class TextPiece:
     image: Image.Image          # RGBA
-    x: int
+    x: int                      # left (centre x when centred)
     y: int
     start: float                # seconds after the slide starts
-    rise: int = 34              # pixels it moves up while fading in
-    _alpha: dict = field(default_factory=dict)
+    anim: str = "rise"          # rise | pop | slide
+    dur: float = 0.32
+    centred: bool = False
+    _cache: dict = field(default_factory=dict)
 
-    def faded(self, a: float) -> Image.Image:
-        key = round(a, 2)
-        if key not in self._alpha:
-            if len(self._alpha) > 40:
-                self._alpha.clear()
-            alpha = self.image.getchannel("A").point(lambda v: int(v * key))
-            self._alpha[key] = alpha
-        return self._alpha[key]
+    def left(self, w: int) -> int:
+        return self.x - w // 2 if self.centred else self.x
+
+    def alpha(self, a: float) -> Image.Image:
+        key = ("a", round(a, 2))
+        if key not in self._cache:
+            if len(self._cache) > 60:
+                self._cache.clear()
+            self._cache[key] = self.image.getchannel("A").point(lambda v: int(v * key[1]))
+        return self._cache[key]
+
+    def scaled(self, s: float) -> Image.Image:
+        key = ("s", round(s, 2))
+        if key not in self._cache:
+            if len(self._cache) > 60:
+                self._cache.clear()
+            w, h = max(1, int(self.image.width * key[1])), max(1, int(self.image.height * key[1]))
+            self._cache[key] = self.image.resize((w, h), Image.BILINEAR)
+        return self._cache[key]
+
+    def paint(self, mid: Image.Image, local: float) -> None:
+        p = (local - self.start) / self.dur
+        if p <= 0:
+            return
+        if p >= 1:
+            mid.paste(self.image, (self.left(self.image.width), self.y), self.image)
+            return
+        if self.anim == "pop":
+            s = 0.55 + 0.45 * back_out(p)
+            im = self.scaled(s)
+            cx = self.left(self.image.width) + self.image.width / 2
+            cy = self.y + self.image.height / 2
+            a = ease(min(1.0, p * 2.5))
+            mask = im.getchannel("A").point(lambda v: int(v * a)) if a < 1 else im
+            mid.paste(im, (int(cx - im.width / 2), int(cy - im.height / 2)), mask)
+        elif self.anim == "slide":
+            e = back_out(p)
+            x = int(-self.image.width + (self.left(self.image.width) + self.image.width) * e)
+            mid.paste(self.image, (x, self.y), self.image)
+        else:
+            a = ease(p)
+            y = self.y + int(round(40 * (1 - a)))
+            mid.paste(self.image, (self.left(self.image.width), y), self.alpha(a))
 
 
-def detail_card(lines: list[str]) -> list[TextPiece]:
-    """The 3 detail lines in a dark card near the bottom of the middle area. Empty lines are left out."""
-    lines = [" ".join((s or "").split())[:80] for s in lines][:3]
+def label(text: str, face: Face, fg, bg, pad=(34, 14), radius=26, max_w: int = W - 120,
+          max_lines: int = 2) -> Image.Image:
+    """Text on a rounded colour label."""
+    inner = text_block(text, face, max_w - 2 * pad[0], max_lines, fg)
+    im = Image.new("RGBA", (inner.width + 2 * pad[0], inner.height + 2 * pad[1]), (0, 0, 0, 0))
+    ImageDraw.Draw(im).rounded_rectangle((0, 0, im.width - 1, im.height - 1), radius, fill=bg)
+    im.alpha_composite(inner, (pad[0], pad[1]))
+    return im
+
+
+def detail_card(lines: list[str], code: str = "en") -> list[TextPiece]:
+    """The 3 lines under the picture: line 1 big white headline, line 2 one big spec on a yellow label,
+    line 3 a smaller detail. Empty lines are left out."""
+    lines = [" ".join((s or "").split())[:80] for s in (list(lines) + ["", "", ""])[:3]]
     if not any(lines):
         return []
-    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-    inner = W - 2 * 60 - 2 * 44
-    blocks = []
-    for i, text in enumerate(lines):
-        if not text:
-            continue
-        f = font(FONT_BOLD, 62) if i == 0 else font(FONT_MED, 44)
-        rows = wrap(probe, text, f, inner, 2)
-        lh = int(f.size * 1.28)
-        im = Image.new("RGBA", (inner, lh * len(rows) + 8), (0, 0, 0, 0))
-        d = ImageDraw.Draw(im)
-        for r, row in enumerate(rows):
-            if i == 0:
-                d.text((0, r * lh), row, font=f, fill="white")
-            else:
-                if r == 0:
-                    d.ellipse((2, lh // 2 - 9, 20, lh // 2 + 9), fill=WA_GREEN)
-                d.text((36, r * lh), row, font=f, fill=(225, 231, 236))
-        blocks.append((i, im))
-    gap = 18
-    content_h = sum(b.height for _, b in blocks) + gap * (len(blocks) - 1)
-    card_h = content_h + 2 * 38
-    card_y = MID_H - 48 - card_h
-    card = Image.new("RGBA", (W - 2 * 60, card_h), (0, 0, 0, 0))
-    ImageDraw.Draw(card).rounded_rectangle((0, 0, card.width - 1, card_h - 1), 30, fill=(18, 22, 26, 196))
-    ImageDraw.Draw(card).rounded_rectangle((0, 0, 12, card_h - 1), 6, fill=ACCENT + (255,))
-    pieces = [TextPiece(card, 60, card_y, 0.15, rise=20)]
-    y = card_y + 38
-    for n, (i, im) in enumerate(blocks):
-        pieces.append(TextPiece(im, 60 + 44, y, 0.45 + 0.4 * n))
-        y += im.height + gap
+    pieces: list[TextPiece] = []
+    y = TEXT_TOP
+    width = W - 110
+    if lines[0]:
+        f = fit_face(lines[0], FONT_BLACK, 84, width, 54, code, max_lines=2)
+        im = text_block(lines[0], f, width, 2, WHITE, stroke=5, stroke_fill=(0, 0, 0, 120))
+        pieces.append(TextPiece(im, W // 2, y, 0.08, "pop", 0.38, centred=True))
+        y += im.height + 22
+    if lines[1]:
+        f = fit_face(lines[1], FONT_BLACK, 96, width - 70, 56, code, max_lines=2)
+        im = label(lines[1], f, INK, SPEC_BG + (255,))
+        pieces.append(TextPiece(im, W // 2, y, 0.38, "slide", 0.42, centred=True))
+        y += im.height + 22
+    if lines[2]:
+        f = fit_face(lines[2], FONT_SEMI, 50, width - 70, 38, code, max_lines=2)
+        im = label(lines[2], f, WHITE, (0, 0, 0, 150), pad=(28, 10), radius=22)
+        pieces.append(TextPiece(im, W // 2, y, 0.7, "rise", 0.32, centred=True))
+        y += im.height
+    over = y - (MID_H - 40)
+    if over > 0:   # very long lines: move the block up into the picture card's bottom edge
+        for p in pieces:
+            p.y -= over
     return pieces
 
 
-def end_card(phone: str, website: str) -> tuple[Image.Image, list[TextPiece]]:
-    bg = Image.new("RGB", (W, MID_H), "white")   # the logo has a white background
-    d = ImageDraw.Draw(bg)
-    d.rectangle((0, MID_H - 260, W, MID_H), fill=PAGE)
+def end_card(phone: str, website: str, code: str = "en") -> tuple[Image.Image, list[TextPiece]]:
+    bg = decorate(gradient((W, MID_H), (18, 170, 90), WA_DARK), 3)
     pieces = []
-    y = 420
+    y = 250
     if LOGO.exists():
         logo = Image.open(LOGO).convert("RGBA")
-        logo.thumbnail((800, 220))
-        pieces.append(TextPiece(logo, (W - logo.width) // 2, y, 0.05, rise=24))
-        y += logo.height + 110
-    for text, f, color, start in (("WhatsApp / Call", font(FONT_MED, 56), (90, 98, 106), 0.25),
-                                  (phone, font(FONT_BOLD, 104), INK, 0.4),
-                                  (website, font(FONT_MED, 58), ACCENT, 0.6)):
-        tw = int(d.textlength(text, font=f)) + 10
-        im = Image.new("RGBA", (tw, int(f.size * 1.4)), (0, 0, 0, 0))
-        ImageDraw.Draw(im).text((0, 0), text, font=f, fill=color)
-        pieces.append(TextPiece(im, (W - tw) // 2, y, start))
-        y += im.height + 40
+        logo.thumbnail((620, 170))
+        card = Image.new("RGBA", (logo.width + 90, logo.height + 60), (0, 0, 0, 0))
+        ImageDraw.Draw(card).rounded_rectangle((0, 0, card.width - 1, card.height - 1), 36, fill=WHITE + (255,))
+        card.alpha_composite(logo, (45, 30))
+        pieces.append(TextPiece(card, W // 2, y, 0.0, "pop", 0.35, centred=True))
+        y += card.height + 120
+    cta = langs.CTA.get(code, langs.CTA["en"])
+    f = fit_face(cta, FONT_BLACK, 92, W - 120, 56, code, max_lines=2)
+    im = text_block(cta, f, W - 120, 2, WHITE, stroke=4, stroke_fill=(0, 60, 40, 140))
+    pieces.append(TextPiece(im, W // 2, y, 0.12, "pop", 0.35, centred=True))
+    y += im.height + 50
+    badge = wa_badge(104)
+    fp = Face(FONT_BLACK, 112)
+    while fp.size > 60 and fp.length(phone) + 150 > W - 120:
+        fp = Face(FONT_BLACK, fp.size - 4)
+    num = text_block(phone, fp, W, 1, WA_DARK)
+    pill = Image.new("RGBA", (num.width + badge.width + 110, max(num.height, badge.height) + 50), (0, 0, 0, 0))
+    ImageDraw.Draw(pill).rounded_rectangle((0, 0, pill.width - 1, pill.height - 1), pill.height // 2, fill=WHITE + (255,))
+    pill.alpha_composite(badge, (34, (pill.height - badge.height) // 2))
+    pill.alpha_composite(num, (34 + badge.width + 24, (pill.height - num.height) // 2 + 4))
+    pieces.append(TextPiece(pill, W // 2, y, 0.3, "pop", 0.4, centred=True))
+    y += pill.height + 60
+    fw = Face(FONT_BOLD, 58)
+    im = text_block(website, fw, W - 120, 1, WHITE)
+    pieces.append(TextPiece(im, W // 2, y, 0.5, "rise", 0.3, centred=True))
+    y += im.height + 30
+    sub = langs.CTA_SUB.get(code, langs.CTA_SUB["en"])
+    fs = fit_face(sub, FONT_SEMI, 44, W - 160, 32, code)
+    im = label(sub, fs, WHITE, (0, 0, 0, 90), pad=(26, 10), radius=20)
+    pieces.append(TextPiece(im, W // 2, y, 0.65, "rise", 0.3, centred=True))
     return bg, pieces
 
 
@@ -270,7 +502,7 @@ def end_card(phone: str, website: str) -> tuple[Image.Image, list[TextPiece]]:
 
 def motion_window(kind: str, p: float) -> tuple[float, float, float]:
     """Centre (0..1 of the canvas) and zoom for one moment of a slide. zoom 1 = whole canvas, OVERSCAN = 1:1."""
-    p = ease(p) * 0.85 + p * 0.15
+    p = ease(p) * 0.6 + p * 0.4          # keeps moving all the time (no slow ease at the ends)
     z0, z1 = 1.0, OVERSCAN
     if kind == "zoom_in":
         return 0.5, 0.5, z0 + (z1 - z0) * p
@@ -289,25 +521,14 @@ def motion_window(kind: str, p: float) -> tuple[float, float, float]:
     return 0.5, 0.5, 1.0
 
 
-def view(canvas: Image.Image, kind: str, p: float) -> Image.Image:
+def view(canvas: Image.Image, kind: str, p: float, extra: float = 1.0) -> Image.Image:
     cx, cy, z = motion_window(kind, p)
+    z = min(OVERSCAN * 1.2, z * extra)
     cw, ch = canvas.size
     ww, wh = cw / z, ch / z
     x0 = min(max(cx * cw - ww / 2, 0), cw - ww)
     y0 = min(max(cy * ch - wh / 2, 0), ch - wh)
     return canvas.transform((W, MID_H), Image.AFFINE, (ww / W, 0, x0, 0, wh / MID_H, y0), resample=Image.BILINEAR)
-
-
-def draw_text(mid: Image.Image, pieces: list[TextPiece], local: float) -> None:
-    for t in pieces:
-        a = ease((local - t.start) / 0.45)
-        if a <= 0:
-            continue
-        y = t.y + int(round(t.rise * (1 - a)))
-        if a >= 1:
-            mid.paste(t.image, (t.x, y), t.image)
-        else:
-            mid.paste(t.image, (t.x, y), t.faded(a))
 
 
 @dataclass
@@ -318,14 +539,22 @@ class Slide:
     start: float
     length: float
     still: Image.Image | None = None     # end card background (does not move)
+    pulse: TextPiece | None = None       # end card: the number gently pulses
 
-    def frame(self, t: float) -> Image.Image:
+    def frame(self, t: float, punch: float = 1.0) -> Image.Image:
         local = t - self.start
         if self.still is not None:
             mid = self.still.copy()
         else:
-            mid = view(self.canvas, self.motion, local / self.length)
-        draw_text(mid, self.pieces, local)
+            mid = view(self.canvas, self.motion, local / self.length, punch)
+        for piece in self.pieces:
+            if piece is self.pulse and local > piece.start + piece.dur:
+                s = 1 + 0.04 * math.sin((local - piece.start - piece.dur) * 2 * math.pi * 1.6)
+                im = piece.scaled(s)
+                cx = piece.left(piece.image.width) + piece.image.width / 2
+                mid.paste(im, (int(cx - im.width / 2), int(piece.y + piece.image.height / 2 - im.height / 2)), im)
+            else:
+                piece.paint(mid, local)
         return mid
 
 
@@ -346,13 +575,13 @@ def compose(slides: list[Slide], t: float) -> Image.Image:
     i = max(0, min(len(slides) - 1, next((k for k, s in enumerate(slides) if t < s.start + s.length), len(slides) - 1)))
     cur = slides[i]
     half = TRANSITION / 2
-    if i == 0 and t < 0.35:                                 # opening flash
-        return flash(cur.frame(t), 1 - t / 0.35)
-    kind = TRANSITIONS[(i - 1) % len(TRANSITIONS)] if i else ""
+    if i == 0 and t < 0.3:                                 # opening flash
+        return flash(cur.frame(t), 1 - t / 0.3)
     if i + 1 < len(slides) and t > cur.start + cur.length - half:
         nxt, kind = slides[i + 1], TRANSITIONS[i % len(TRANSITIONS)]
         a_slide, b_slide, p = cur, nxt, (t - (cur.start + cur.length - half)) / TRANSITION
     elif i > 0 and t < cur.start + half:
+        kind = TRANSITIONS[(i - 1) % len(TRANSITIONS)]
         a_slide, b_slide, p = slides[i - 1], cur, (t - (cur.start - half)) / TRANSITION
     else:
         return cur.frame(t)
@@ -362,6 +591,10 @@ def compose(slides: list[Slide], t: float) -> Image.Image:
         if p < 0.5:
             return flash(a_slide.frame(t), p / 0.5)
         return flash(b_slide.frame(t), (1 - p) / 0.5)
+    if kind == "zoom":    # punch: the old one zooms in fast, the new one lands from a little zoomed
+        if p < 0.5:
+            return flash(a_slide.frame(t, 1 + 0.25 * ease(p / 0.5)), 0.5 * p)
+        return b_slide.frame(t, 1 + 0.12 * (1 - ease((p - 0.5) / 0.5)))
     e = ease(p)
     a, b = a_slide.frame(t), b_slide.frame(t)
     out = Image.new("RGB", (W, MID_H))
@@ -376,6 +609,12 @@ def compose(slides: list[Slide], t: float) -> Image.Image:
     return out
 
 
+def progress_bar(mid: Image.Image, t: float, total: float) -> None:
+    d = ImageDraw.Draw(mid)
+    d.rectangle((0, 0, W, 9), fill=(0, 0, 0))
+    d.rectangle((0, 0, int(W * min(1.0, t / total)), 9), fill=SPEC_BG)
+
+
 def ffmpeg_exe() -> str:
     exe = shutil.which("ffmpeg")
     if exe:
@@ -384,17 +623,80 @@ def ffmpeg_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
+def lengths_of(job: dict) -> tuple[list[float], float]:
+    items = job["slides"][:MAX_PICTURES]
+    if all(it.get("length") for it in items):
+        return [float(it["length"]) for it in items], float(job.get("end") or END_SECONDS)
+    per, _ = timing(len(items), job.get("per", 4))
+    return [per] * len(items), END_SECONDS
+
+
 def build(job: dict) -> list[Slide]:
     items = job["slides"][:MAX_PICTURES]
-    per, total = timing(len(items), job.get("per", 4))
-    shift = int(job.get("shift") or 0)      # auto videos start the moves at a different place each time
-    slides = []
+    code = langs.valid(job.get("lang") or "en")
+    lengths, end = lengths_of(job)
+    shift = int(job.get("shift") or 0)      # auto videos start the moves and colours at a different place each time
+    slides, at = [], 0.0
     for k, it in enumerate(items):
-        slides.append(Slide(slide_canvas(it["path"]), MOTIONS[(k + shift) % len(MOTIONS)], detail_card(it.get("lines") or []),
-                            k * per, per))
-    bg, pieces = end_card(job.get("phone") or "93155 45821", job.get("website") or "www.arambhika.com")
-    slides.append(Slide(None, "", pieces, len(items) * per, END_SECONDS, still=bg))
+        colours = PALETTE[(k + shift) % len(PALETTE)]
+        slides.append(Slide(slide_canvas(it["path"], colours, k + shift), MOTIONS[(k + shift) % len(MOTIONS)],
+                            detail_card(it.get("lines") or [], code), at, lengths[k]))
+        at += lengths[k]
+    bg, pieces = end_card(job.get("phone") or "93155 45821", job.get("website") or "www.arambhika.com", code)
+    slides.append(Slide(None, "", pieces, at, end, still=bg, pulse=pieces[-3] if len(pieces) >= 3 else None))
     return slides
+
+
+def total_of(job: dict) -> float:
+    lengths, end = lengths_of(job)
+    return round(sum(lengths) + end, 2)
+
+
+def audio_args(job: dict, slides: list[Slide], total: float) -> list[str]:
+    """ffmpeg inputs and filters for the music and the voice-over (music gets quieter while the voice speaks)."""
+    args: list[str] = []
+    filters: list[str] = []
+    n_in = 1
+    music = job.get("music") or ""
+    m_label = ""
+    if music and Path(music).exists():
+        args += ["-stream_loop", "-1", "-i", music]
+        fade = max(0.0, total - 1.5)
+        filters.append(f"[{n_in}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+                       f"afade=t=in:d=0.3,afade=t=out:st={fade:.2f}:d=1.5,volume=0.9[m]")
+        m_label = "[m]"
+        n_in += 1
+    tempo = max(1.0, min(MAX_TEMPO, float(job.get("tempo") or 1.0)))
+    clips = []   # (path, start seconds, longest seconds)
+    for s, it in zip(slides, job["slides"][:MAX_PICTURES]):
+        if it.get("voice") and Path(it["voice"]).exists():
+            clips.append((it["voice"], s.start + VOICE_LEAD, s.length - VOICE_LEAD - 0.08))
+    end_voice = job.get("voice_end")
+    if end_voice and Path(end_voice).exists():
+        clips.append((end_voice, slides[-1].start + 0.25, slides[-1].length - 0.3))
+    v_labels = []
+    for k, (path, at, longest) in enumerate(clips):
+        args += ["-i", path]
+        ms = int(at * 1000)
+        tempo_f = f"atempo={tempo:.3f}," if tempo > 1.001 else ""
+        filters.append(f"[{n_in}:a]aformat=sample_rates=44100:channel_layouts=stereo,{tempo_f}"
+                       f"atrim=0:{max(0.3, longest):.3f},afade=t=out:st={max(0.0, longest - 0.12):.3f}:d=0.12,"
+                       f"adelay={ms}:all=1,volume=1.5[v{k}]")
+        v_labels.append(f"[v{k}]")
+        n_in += 1
+    if not m_label and not v_labels:
+        return []
+    if v_labels:
+        filters.append("".join(v_labels) + f"amix=inputs={len(v_labels)}:normalize=0:duration=longest[vo]")
+        if m_label:
+            filters.append("[vo]asplit=2[vo1][vo2]")
+            filters.append("[m][vo1]sidechaincompress=threshold=0.015:ratio=8:attack=15:release=400:makeup=1[md]")
+            filters.append("[md][vo2]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.95[a]")
+        else:
+            filters.append("[vo]apad,alimiter=limit=0.95[a]")
+    else:
+        filters.append("[m]anull[a]")
+    return args + ["-filter_complex", ";".join(filters), "-map", "0:v", "-map", "[a]", "-c:a", "aac", "-b:a", "160k"]
 
 
 def render(job: dict) -> None:
@@ -407,7 +709,7 @@ def render(job: dict) -> None:
     say(1)
     if not job.get("slides"):
         raise ValueError("No pictures")
-    _, total = timing(len(job["slides"][:MAX_PICTURES]), job.get("per", 4))
+    total = total_of(job)
     slides = build(job)
     say(5)
     frame = Image.new("RGB", (W, H))
@@ -417,12 +719,7 @@ def render(job: dict) -> None:
     tmp = out.with_suffix(".part.mp4")
     cmd = [ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", "error",
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-"]
-    music = job.get("music") or ""
-    if music and Path(music).exists():
-        fade = max(0.0, total - 1.5)
-        cmd += ["-stream_loop", "-1", "-i", music, "-map", "0:v", "-map", "1:a",
-                "-af", f"afade=t=in:d=0.4,afade=t=out:st={fade:.2f}:d=1.5,volume=0.9",
-                "-c:a", "aac", "-b:a", "128k"]
+    cmd += audio_args(job, slides, total)
     cmd += ["-t", f"{total:.2f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
             "-r", str(FPS), "-movflags", "+faststart", str(tmp)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -430,7 +727,9 @@ def render(job: dict) -> None:
     try:
         for n in range(frames):
             t = n / FPS
-            frame.paste(compose(slides, t), (0, MID_Y))
+            mid = compose(slides, t)
+            progress_bar(mid, t, total)
+            frame.paste(mid, (0, MID_Y))
             proc.stdin.write(frame.tobytes())
             if n % 15 == 0:
                 say(5 + 93 * n / frames)
@@ -451,7 +750,9 @@ def still(job: dict, t: float) -> Image.Image:
     frame = Image.new("RGB", (W, H))
     frame.paste(top_strip(job.get("website") or "www.arambhika.com"), (0, 0))
     frame.paste(bottom_strip(job.get("phone") or "93155 45821"), (0, H - BOTTOM_H))
-    frame.paste(compose(slides, t), (0, MID_Y))
+    mid = compose(slides, t)
+    progress_bar(mid, t, total_of(job))
+    frame.paste(mid, (0, MID_Y))
     return frame
 
 

@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import (auth, autovideo, brain, cardmaker, config, core, costs, db, faces, guard, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
+from . import (auth, autovideo, lang, tts, brain, cardmaker, config, core, costs, db, faces, guard, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
                website, youtube, ytmeta, zoho)
 
 log = logging.getLogger("agent")
@@ -1039,12 +1039,15 @@ async def video_nonai_page(request: Request):
     return render(request, "video_nonai.html", products=products, categories=studio.categories(products),
                   tracks=nonai.tracks(), per_choices=nonai.PER_CHOICES, default_per=nonai.DEFAULT_PER,
                   max_pictures=nonai.MAX_PICTURES, max_seconds=int(slideshow.MAX_SECONDS),
-                  end_seconds=slideshow.END_SECONDS, min_per=slideshow.MIN_PER, line_max=nonai.LINE_MAX)
+                  end_seconds=slideshow.END_SECONDS, min_per=slideshow.MIN_PER, line_max=nonai.LINE_MAX,
+                  langs=lang.choices(), voice_ready=tts.ready(), voice_chars=tts.used_this_month(),
+                  voice_free=tts.FREE_CHARS, default_track=nonai.DEFAULT_TRACK)
 
 
 @app.post("/videos/nonai")
 async def video_nonai_create(title: str = Form(""), description: str = Form(""), hashtags: str = Form(""),
                              music: str = Form(""), per: int = Form(nonai.DEFAULT_PER), plan: str = Form("[]"),
+                             language: str = Form("en"), voice: str = Form(""),
                              images: list[UploadFile] = File([])):
     """Answers with JSON: the page sends it with fetch so pictures picked in several goes all arrive."""
     try:
@@ -1058,7 +1061,7 @@ async def video_nonai_create(title: str = Form(""), description: str = Form(""),
         data = await f.read(library.MAX_BYTES + 1) if f and f.filename else b""
         uploads.append(data if data and len(data) <= library.MAX_BYTES else b"")
     try:
-        vid = nonai.create(title, description, hashtags, slides, uploads, music, per)
+        vid = nonai.create(title, description, hashtags, slides, uploads, music, per, language, bool(voice))
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
     _spawn(nonai.make(vid))
@@ -1165,9 +1168,11 @@ async def video_auto_run():
 
 @app.post("/videos/auto/settings")
 async def video_auto_settings(on: str = Form(""), slots: str = Form(""), kinds: list[str] = Form([]),
-                              make_time: str = Form("07:00"), cooldown: int = Form(5), max_waiting: int = Form(8)):
+                              make_time: str = Form("07:00"), cooldown: int = Form(5), max_waiting: int = Form(8),
+                              langs: list[str] = Form([]), regional: list[str] = Form([])):
     try:
-        autovideo.save_settings(bool(on), slots, kinds, make_time, cooldown, max_waiting)
+        autovideo.save_settings(bool(on), slots, kinds, make_time, cooldown, max_waiting,
+                                langs or None, regional or None)
     except ValueError as e:
         return back("/videos/auto#settings", str(e))
     return back("/videos/auto", "Saved. The plan below follows the new settings.")

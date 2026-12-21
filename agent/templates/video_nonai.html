@@ -24,8 +24,9 @@
 </section>
 
 <form class="card vform" id="nonai" onsubmit="return false">
-  <p class="muted small">Pictures with moving zoom, flashes and slide changes, your 3 lines on each picture, logo and website on top,
-    WhatsApp / Call at the bottom, and music. Made on our server: <b>no AI, no cost</b>, ready in 1 to 3 minutes. Never longer than {{ max_seconds }} seconds.</p>
+  <p class="muted small">Bright colour pictures with quick moves, flashes and slide changes, your 3 lines on each picture (line 2 shown big),
+    logo and website on top, WhatsApp / Call at the bottom, catchy music and a voice-over in the language you choose.
+    Made on our server, ready in 1 to 3 minutes. Never longer than {{ max_seconds }} seconds.</p>
 
   <h2>1. Pictures</h2>
   <div class="two">
@@ -63,15 +64,28 @@
     <span class="small"><span class="total" id="total">0 s</span> <span class="muted">(with a {{ end_seconds|int }} s contact card at the end)</span></span>
   </div>
 
-  <h2 id="music-pick">2. Music</h2>
+  <h2 id="language">2. Language and voice</h2>
+  <div class="two">
+    <label>Language of the text and voice
+      <select id="language">{% for l in langs %}<option value="{{ l.code }}" {{ 'selected' if l.code == 'en' }}>{{ l.name }}{% if l.code != 'en' %} · {{ l.own }}{% endif %}</option>{% endfor %}</select></label>
+    <label class="check" style="flex-direction:row;align-items:center;gap:8px;justify-content:flex-start">
+      <input type="checkbox" id="voice" value="1" checked style="width:auto;margin:0"> Add a voice-over (an Indian voice reads the key points)</label>
+  </div>
+  <p class="muted small">Type your lines in English. For another language the agent puts them into that language (product names, sizes and
+    specs stay in English) and writes a short spoken line for each picture (about 1 US cent of Claude credit). The end card says
+    "Order on WhatsApp" in the same language.
+    {% if voice_ready %}Voice: Google, {{ '{:,}'.format(voice_chars) }} of {{ '{:,}'.format(voice_free) }} free characters used this month.
+    {% else %}<b>Voice is off until the Google voice key is added on the <a href="/keys">Keys</a> page</b>; videos are still made, with music only.{% endif %}</p>
+
+  <h2 id="music-pick">3. Music</h2>
   <div class="tracks">
-    {% for t in tracks %}<label class="track"><input type="radio" name="music" value="{{ t.key }}" {{ 'checked' if loop.first }}>
-      <span class="name"><b>{{ t.label }}</b>{% if t.own %} <span class="tag">your file</span>{% endif %}<br><span class="muted small">{{ t.mood }}</span></span>
+    {% for t in tracks %}<label class="track"><input type="radio" name="music" value="{{ t.key }}" {{ 'checked' if t.key == default_track }}>
+      <span class="name"><b>{{ t.label }}</b>{% if t.catchy %} <span class="tag">catchy</span>{% endif %}{% if t.own %} <span class="tag">your file</span>{% endif %}<br><span class="muted small">{{ t.mood }}</span></span>
       <audio src="{{ t.url }}" controls preload="none"></audio></label>{% endfor %}
     <label class="track"><input type="radio" name="music" value=""> <span class="name"><b>No music</b></span></label>
   </div>
 
-  <h2>3. YouTube</h2>
+  <h2>4. YouTube</h2>
   <div class="ytbox">
     <div class="row between"><b>Video title, description and hashtags</b>
       <button type="button" class="small" id="ytwrite">✨ Write with agent</button></div>
@@ -93,7 +107,7 @@
 
 <section class="card" id="music">
   <h2>Change a music track</h2>
-  <p class="muted small">The 5 tracks above were made for us (our own music, free to use on YouTube). To use other music, upload it
+  <p class="muted small">The tracks above were made for us (our own music, free to use on YouTube). To use other music, upload it
     in place of a track: new videos then use your file. Only use music you are allowed to use (for example from the
     YouTube Audio Library, marked "no attribution required").</p>
   {% for t in tracks %}<form class="row" method="post" action="/videos/music/{{ t.key }}" enctype="multipart/form-data" style="gap:8px;margin:6px 0">
@@ -228,6 +242,8 @@
     });
     fd.append("plan", JSON.stringify(plan));
     fd.append("per", per.value);
+    fd.append("language", document.getElementById("language").value);
+    if (document.getElementById("voice").checked) fd.append("voice", "1");
     fd.append("music", (document.querySelector('input[name=music]:checked') || {value: ""}).value);
     fd.append("title", yt.title.value); fd.append("description", yt.desc.value); fd.append("hashtags", yt.hash.value);
     try {

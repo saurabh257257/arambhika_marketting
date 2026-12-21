@@ -231,8 +231,213 @@ def rising_story() -> None:
     tr.save("5-rising-story")
 
 
+# ---------- catchy, beat-driven tracks (21 Dec 2026: "light music, not catchy") ----------
+# Each has a clear repeating hook (a short tune that comes back every 2 bars), strong drums from the first beat and
+# a pumping feel. Still our own synthesised notes: no samples, no licence needed.
+
+def lead(f: float, dur: float, bright: float = 1.0) -> np.ndarray:
+    """A bright synth lead (saw-like, slightly detuned) for hooks."""
+    n = int(dur * SR)
+    t = np.arange(n) / SR
+    w = np.zeros(n, dtype=np.float32)
+    for det in (0.997, 1.0, 1.003):
+        ph = 2 * np.pi * f * det * t
+        w += sum((0.6 * bright) ** (k) / (k + 1) * np.sin((k + 1) * ph) for k in range(6)).astype(np.float32)
+    return (w / 3 * env(n, 0.005, 0.08, 0.7, min(0.08, dur / 3))).astype(np.float32)
+
+
+def melody(tr: Track, notes: str, start: float, end: float, step: float, gain: float, inst=None, pan: float = 0.0,
+           loop: bool = True) -> None:
+    """notes: space separated, e.g. 'E5 . G5 A5 - C6' ('.' = rest, '-' = hold the note before one more step)."""
+    seq = notes.split()
+    inst = inst or (lambda f, d: lead(f, d))
+    t = start
+    while t < end:
+        i = 0
+        while i < len(seq) and t < end:
+            tok = seq[i]
+            hold = 1
+            while i + hold < len(seq) and seq[i + hold] == "-":
+                hold += 1
+            if tok not in (".", "-"):
+                tr.add(inst(hz(tok), step * hold * 0.95), t, gain, pan)
+            t += step * hold
+            i += hold
+        if not loop:
+            break
+
+
+def dhol(high: bool) -> np.ndarray:
+    """Bhangra dhol: deep 'dagga' or sharp 'tilli' (a pitched drop plus a slap of noise)."""
+    n = int((0.25 if high else 0.45) * SR)
+    t = np.arange(n) / SR
+    f0, f1, dec = (300, 190, 22) if high else (130, 70, 9)
+    f = f1 + (f0 - f1) * np.exp(-t * 40)
+    body = np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-t * dec)
+    slap = noise_hit(n / SR, 60 if high else 35)[:n] * (0.5 if high else 0.25)
+    return (body + slap).astype(np.float32)
+
+
+def tabla(kind: str) -> np.ndarray:
+    """'na' (ringing high), 'ge' (bending low), 'ti' (short dry)."""
+    n = int(0.3 * SR)
+    t = np.arange(n) / SR
+    if kind == "ge":
+        f = 90 + 60 * np.exp(-t * 12)
+        return (np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-t * 8)).astype(np.float32)
+    if kind == "na":
+        w = sum(a * np.sin(2 * np.pi * 520 * k * t) for k, a in ((1, 1), (2.01, 0.4), (2.98, 0.25)))
+        return (w * np.exp(-t * 14) + noise_hit(0.3, 90)[:n] * 0.3).astype(np.float32)
+    return (noise_hit(0.3, 70)[:n] * 0.6 + np.sin(2 * np.pi * 700 * t) * np.exp(-t * 40)).astype(np.float32)
+
+
+def pump(tr: Track, prog, bar: float, start: float, end: float, gain: float = 0.3) -> None:
+    """Chords that duck on every beat (the 'pumping' dance feel)."""
+    beat = bar / 4
+    t, i = start, 0
+    while t < end:
+        for b in range(4):
+            for f in prog[i % len(prog)]:
+                n = int(beat * SR)
+                sig = tone(f * 2, beat, (1, 0.5, 0.3, 0.2), (0.06, 0.05, 0.9, 0.04))
+                sig *= np.minimum(1.0, np.arange(n) / (0.09 * SR)).astype(np.float32) ** 1.5
+                tr.add(sig, t + b * beat, gain / len(prog[0]), pan=rng.uniform(-.3, .3))
+        t += bar
+        i += 1
+
+
+def four_floor(tr: Track, bpm: float, start: float, end: float, gain: float = 1.0, offbeat_hat: bool = True) -> None:
+    beat = 60 / bpm
+    k, c, h = kick(), clap(), noise_hit(0.05, 70)
+    t, b = start, 0
+    while t < end:
+        tr.add(k, t, 1.0 * gain)
+        if b % 2 == 1:
+            tr.add(c, t, 0.55 * gain)
+        if offbeat_hat:
+            tr.add(h, t + beat / 2, 0.3 * gain, pan=0.25)
+        tr.add(h, t + beat / 4, 0.08 * gain, pan=-0.25)
+        tr.add(h, t + 3 * beat / 4, 0.08 * gain, pan=-0.25)
+        t += beat
+        b += 1
+
+
+def desi_dhol() -> None:
+    """Bhangra-style dhol beat with a tumbi-like hook (plucked, high)."""
+    bpm = 102; beat = 60 / bpm; bar = 4 * beat
+    prog = [chord("D", "maj", 3), chord("C", "maj", 3), chord("G", "maj", 2), chord("D", "maj", 3)]
+    tr = Track()
+    lo, hi = dhol(False), dhol(True)
+    # chaal: DHA . na DHA . na DHA na (8th notes)
+    pattern = [(0, 0), (0.75, 1), (1, 0), (1.75, 1), (2, 0), (2.5, 1), (3, 0), (3.5, 1), (3.75, 1)]
+    t = 0.0
+    while t < LENGTH:
+        for p, h in pattern:
+            tr.add(hi if h else lo, t + p * beat, 0.55 if h else 0.95, pan=0.15 if h else 0)
+        t += bar
+    tr_hook = "D5 . F#5 A5 . A5 B5 A5 F#5 . E5 D5 . E5 F#5 ."
+    melody(tr, tr_hook, bar * 1, LENGTH, beat / 2, 0.42, inst=lambda f, d: pluck(f, max(0.2, d * 1.4), 0.9), pan=0.2)
+    melody(tr, tr_hook, bar * 1, LENGTH, beat / 2, 0.16, inst=lambda f, d: lead(f * 2, d * 0.6), pan=-0.2)
+    bass(tr, [p[0] / 2 for p in prog], bar, 0, LENGTH, 4, 0.4)
+    pad(tr, prog, bar, 0, LENGTH, 0.12)
+    clap_hits = clap()
+    t = 0.0
+    while t < LENGTH:   # hey! claps on 2 and 4
+        tr.add(clap_hits, t + beat, 0.5)
+        tr.add(clap_hits, t + 3 * beat, 0.5)
+        t += bar
+    tr.save("6-desi-dhol")
+
+
+def pop_hook() -> None:
+    """Happy upbeat pop: four-on-the-floor, pumping chords and a singable synth hook."""
+    bpm = 120; beat = 60 / bpm; bar = 4 * beat
+    prog = [chord("C"), chord("G", octave=2), chord("A", "min", 2), chord("F", octave=2)]
+    tr = Track()
+    four_floor(tr, bpm, 0, LENGTH)
+    pump(tr, prog, bar, 0, LENGTH, 0.3)
+    hook = "E5 G5 A5 . G5 E5 D5 - C5 D5 E5 . G5 - E5 . E5 G5 A5 . C6 B5 A5 - G5 E5 D5 . C5 - - ."
+    melody(tr, hook, bar * 2, LENGTH, beat / 2, 0.3)
+    t, i = 0.0, 0
+    while t < LENGTH:   # off-beat bass
+        f = prog[i % 4][0] / 2
+        for b in range(4):
+            tr.add(tone(f, beat / 2 * 0.9, (1, 0.6, 0.3), (0.005, 0.05, 0.7, 0.03)), t + b * beat + beat / 2, 0.5)
+        t += bar
+        i += 1
+    tr.save("7-pop-hook")
+
+
+def tabla_groove() -> None:
+    """Indian fusion: tabla-like groove, sitar-like plucked hook, warm bass."""
+    bpm = 108; beat = 60 / bpm; bar = 4 * beat
+    prog = [chord("A", "min", 2), chord("G", octave=2), chord("F", octave=2), chord("G", octave=2)]
+    tr = Track()
+    ge, na, ti = tabla("ge"), tabla("na"), tabla("ti")
+    pattern = [(0, ge), (0.5, na), (1, ti), (1.5, na), (2, ge), (2.25, ge), (2.5, na), (3, ti), (3.5, na), (3.75, ti)]
+    t = 0.0
+    while t < LENGTH:
+        for p, s in pattern:
+            tr.add(s, t + p * beat, 0.7 if s is ge else 0.45, pan=-0.15 if s is na else 0.1)
+        t += bar
+    k = kick()
+    t = bar * 2
+    while t < LENGTH:
+        tr.add(k, t, 0.8)
+        tr.add(k, t + 2.5 * beat, 0.6)
+        tr.add(clap(), t + beat * 1, 0.3)
+        tr.add(clap(), t + beat * 3, 0.3)
+        t += bar
+    hook = "A4 C5 D5 E5 . E5 G5 E5 D5 . C5 D5 E5 - - . A4 C5 D5 E5 . G5 A5 G5 E5 D5 C5 . A4 - - ."
+    melody(tr, hook, bar, LENGTH, beat / 2, 0.45, inst=lambda f, d: pluck(f, max(0.25, d * 1.6), 0.95), pan=0.15)
+    bass(tr, [p[0] / 2 for p in prog], bar, 0, LENGTH, 2, 0.42)
+    pad(tr, prog, bar, 0, LENGTH, 0.1)
+    tr.save("8-tabla-groove")
+
+
+def power_drive() -> None:
+    """Energetic dance track: short build, then a big pumping drop with a hook."""
+    bpm = 126; beat = 60 / bpm; bar = 4 * beat
+    prog = [chord("F", octave=2), chord("G", octave=2), chord("A", "min", 2), chord("C")]
+    tr = Track()
+    four_floor(tr, bpm, 0, bar * 2, 0.6, offbeat_hat=False)
+    t = bar * 1.5
+    s = noise_hit(bar / 2, 0.5)
+    tr.add(s * np.linspace(0, 1, len(s)).astype(np.float32), bar * 1.5, 0.25)     # riser into the drop
+    four_floor(tr, bpm, bar * 2, LENGTH, 1.0)
+    pump(tr, prog, bar, 0, LENGTH, 0.36)
+    hook = "A5 . A5 C6 . A5 G5 . F5 . F5 G5 A5 . . . A5 . A5 C6 . D6 C6 . A5 . G5 . F5 - - ."
+    melody(tr, hook, bar * 2, LENGTH, beat / 2, 0.28)
+    melody(tr, hook, bar * 2, LENGTH, beat / 2, 0.12, inst=lambda f, d: lead(f / 2, d), pan=0.3)
+    bass(tr, [p[0] / 2 for p in prog], bar, bar * 2, LENGTH, 8, 0.45)
+    tr.save("9-power-drive")
+
+
+def funky_bounce() -> None:
+    """Funky and fun: bouncing bass, claps, guitar-like chops and a short horn-like hook."""
+    bpm = 112; beat = 60 / bpm; bar = 4 * beat
+    prog = [chord("E", "min7", 2), chord("A", "maj", 2)]
+    tr = Track()
+    drums(tr, bpm, 0, LENGTH, kick_every=1, clap_on=(1, 3), hats=4, gain=0.9)
+    t, i = 0.0, 0
+    groove = [(0, 1), (0.75, 1), (1.5, 2), (2, 1), (2.75, 1.5), (3.25, 2), (3.5, 1)]
+    while t < LENGTH:
+        root = prog[i % 2][0] / 2
+        for p, mult in groove:
+            tr.add(tone(root * mult, beat * 0.35, (1, 0.7, 0.4, 0.2), (0.003, 0.06, 0.5, 0.03)), t + p * beat, 0.55)
+        for p in (0.5, 1.5, 2.5, 3.5):   # guitar chops on the off-beats
+            for k, f in enumerate(prog[i % 2]):
+                tr.add(pluck(f * 2, 0.12, 0.8), t + p * beat + k * 0.006, 0.16, pan=0.35)
+        t += bar
+        i += 1
+    hook = "B4 D5 E5 . . E5 G5 E5 D5 . B4 . . . . . B4 D5 E5 . . G5 A5 G5 E5 . D5 . . . . ."
+    melody(tr, hook, bar * 2, LENGTH, beat / 2, 0.3, inst=lambda f, d: lead(f, d, 0.8))
+    tr.save("10-funky-bounce")
+
+
 if __name__ == "__main__":
     which = sys.argv[1:]
-    for fn in (bright_business, calm_factory, tech_pulse, warm_acoustic, rising_story):
+    for fn in (bright_business, calm_factory, tech_pulse, warm_acoustic, rising_story, desi_dhol, pop_hook,
+               tabla_groove, power_drive, funky_bounce):
         if not which or fn.__name__ in which:
             fn()
