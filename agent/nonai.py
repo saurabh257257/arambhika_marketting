@@ -14,10 +14,11 @@ import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 
-from . import config, db, library, slideshow, video
+from . import config, db, lang, library, slideshow, tts, video
 
 log = logging.getLogger("agent.nonai")
 
@@ -36,7 +37,15 @@ TRACKS = [
     ("3-tech-pulse", "Tech pulse", "Energetic electronic, strong beat (124 BPM)"),
     ("4-warm-acoustic", "Warm acoustic", "Friendly guitar strums (96 BPM)"),
     ("5-rising-story", "Rising story", "Starts soft and builds up (100 BPM)"),
+    # 21 Dec 2026: catchier, beat-driven tracks with a tune that comes back (Saurabh: "light music, not catchy")
+    ("6-desi-dhol", "Desi dhol", "Bhangra dhol beat with a tumbi-style hook (102 BPM)"),
+    ("7-pop-hook", "Pop hook", "Happy upbeat pop, dance beat and a catchy tune (120 BPM)"),
+    ("8-tabla-groove", "Tabla groove", "Indian fusion: tabla groove and sitar-style tune (108 BPM)"),
+    ("9-power-drive", "Power drive", "Energetic dance beat with a big drop (126 BPM)"),
+    ("10-funky-bounce", "Funky bounce", "Funky bass, claps and a short brass-style tune (112 BPM)"),
 ]
+CATCHY = ["6-desi-dhol", "7-pop-hook", "8-tabla-groove", "9-power-drive", "10-funky-bounce", "3-tech-pulse"]
+DEFAULT_TRACK = "7-pop-hook"
 MUSIC_EXT = (".m4a", ".mp3", ".aac", ".wav", ".ogg")
 MUSIC_MAX_BYTES = 15 * 1024 * 1024
 
@@ -63,8 +72,11 @@ def track_path(key: str) -> Path | None:
 
 
 def tracks() -> list[dict]:
-    return [{"key": k, "label": label, "mood": mood, "own": bool(own_track(k)), "url": f"/videos/music/{k}"}
-            for k, label, mood in TRACKS]
+    """Catchy tracks first (the ones the auto videos use), then the calmer older ones."""
+    order = CATCHY + [k for k, _, _ in TRACKS if k not in CATCHY]
+    info = {k: (label, mood) for k, label, mood in TRACKS}
+    return [{"key": k, "label": info[k][0], "mood": info[k][1], "own": bool(own_track(k)), "url": f"/videos/music/{k}",
+             "catchy": k in CATCHY} for k in order]
 
 
 def replace_track(key: str, filename: str, data: bytes) -> None:
@@ -94,9 +106,11 @@ def clean_line(text: str) -> str:
 # ---------- create ----------
 
 def create(title: str, description: str, hashtags: str, slides: list[dict], uploads: list[bytes], music: str,
-           per: int) -> int:
+           per: int, language: str = "en", voice: bool = True) -> int:
     """Save the request. slides: [{"kind": "product", "id": ..., "lines": [..]} or {"kind": "upload", "index": n,
     "lines": [..]}] in the order he set; uploads are the files the "upload" slides point to.
+    language: the language of the on-screen text and voice-over (lang.LANGS); his English lines are put into it.
+    voice: add a spoken voice-over (needs the Google voice key; without it the video is made without voice).
     The caller starts make(vid) in the background."""
     from . import studio, ytmeta
     title = " ".join(title.split())[:ytmeta.TITLE_MAX]
@@ -122,10 +136,11 @@ def create(title: str, description: str, hashtags: str, slides: list[dict], uplo
     with db.connect() as c:
         vid = c.execute(
             "INSERT INTO videos(day,product_id,product_name,title,script,description,tags,status,source,price,images,"
-            "product_ids,slides,music,per,progress,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "product_ids,slides,music,per,progress,lang,voice,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (today, product_ids[0] if product_ids else "", name[:120], title, "", description.strip()[:4500],
              json.dumps(tags), "making", SOURCE, "", "[]", json.dumps(product_ids), json.dumps(plan), music, str(per),
-             "0", db.iso(), db.iso())).lastrowid
+             "0", lang.valid(language), "1" if voice else "0", db.iso(), db.iso())).lastrowid
     d = video.images_dir(vid)
     d.mkdir(parents=True, exist_ok=True)
     for p in plan:
@@ -134,7 +149,7 @@ def create(title: str, description: str, hashtags: str, slides: list[dict], uplo
                 (d / f"up{p['index'] + 1}.jpg").write_bytes(studio._as_jpeg(uploads[p["index"]]))
             except Exception as e:
                 log.warning("upload is not a picture: %s", e)
-    db.log("video", f"New picture video requested: {name}")
+    db.log("video", f"New picture video requested: {name}" + (f" ({lang.name(language)})" if lang.valid(language) != "en" else ""))
     return vid
 
 
@@ -232,15 +247,17 @@ async def make(vid: int) -> None:
                              tags=json.dumps(tags or meta["tags"]))
             s = db.all_settings()
             music = track_path(v["music"] or "")
+            code = lang.valid(v["lang"] or "en")
             job = {"out": str(video.ad_path(vid)), "progress": str(work / "progress.txt"), "slides": slides,
                    "per": int(v["per"] or DEFAULT_PER), "music": str(music) if music else "",
                    "phone": s.get("ad_phone") or "93155 45821", "website": s.get("ad_website") or "www.arambhika.com",
-                   "shift": vid % 6}
+                   "shift": vid % 6, "lang": code}
+            notes = [f"{missing} picture(s) could not be loaded and were left out."] if missing else []
+            notes += await _language_and_voice(vid, v, job, work, code, (v["voice"] or "1") != "0")
             (work / "job.json").write_text(json.dumps(job))
             video.ad_path(vid).parent.mkdir(parents=True, exist_ok=True)
             await _run(work)
-            note = f"{missing} picture(s) could not be loaded and were left out." if missing else ""
-            video.update(vid, status="ready", ad_status="done", ad_error="", error=note, progress="100")
+            video.update(vid, status="ready", ad_status="done", ad_error="", error=" ".join(notes), progress="100")
             db.log("video", f"Picture video ready in the Library: {v['product_name']}")
             db.notify("info", f"Video ready in the Library: {v['product_name']}", f"/videos/library#v{vid}")
         except Exception as e:
@@ -252,6 +269,66 @@ async def make(vid: int) -> None:
         finally:
             for f in ("job.json", "error.txt"):
                 (work / f).unlink(missing_ok=True)
+            for f in work.glob("say*.wav"):
+                f.unlink(missing_ok=True)
+
+
+async def _language_and_voice(vid: int, v: Any, job: dict, work: Path, code: str, voice: bool) -> list[str]:
+    """Put the lines into the video's language and add the spoken voice-over. Changes job in place.
+    Returns notes for the Library card (what was skipped and why). Never raises for the voice: a video without
+    voice is better than no video."""
+    notes: list[str] = []
+    slides = job["slides"]
+    per, _ = slideshow.timing(len(slides[:MAX_PICTURES]), job["per"])
+    seconds = [per] * len(slides)
+    if code == "en" and not voice:
+        return notes
+    try:
+        text = await lang.script(slides, seconds, code)
+    except Exception as e:      # a local language could not be written: make it in English, say why
+        log.warning("language text failed: %s", e)
+        notes.append(f"Made in English: {e}")
+        code = job["lang"] = "en"
+        text = lang.plain_script(slides, seconds)
+    for sl, t in zip(slides, text["slides"]):
+        sl["lines"] = t["lines"]
+    if code != "en" and text.get("title") and not lang.has_indic(v["title"] or ""):
+        from . import ytmeta
+        title = ytmeta.final_title(f"{text['title']} | {v['title'] or v['product_name']}")
+        tags = json.loads((video.get(vid) or v)["tags"] or "[]")
+        tags = ytmeta.clean_tags([*tags[:12], lang.name(code), f"BatteryParts{lang.name(code)}"])
+        video.update(vid, title=title[:100], tags=json.dumps(tags))
+    if not voice:
+        return notes
+    if not tts.ready():
+        notes.append("No voice-over yet: add the Google voice key on the Keys page.")
+        return notes
+    try:
+        clips: list[float | None] = []
+        for n, (sl, t) in enumerate(zip(slides, text["slides"])):
+            if t["say"]:
+                f = work / f"say{n + 1}.wav"
+                clips.append(await tts.speak(t["say"], code, f))
+                sl["voice"] = str(f)
+            else:
+                clips.append(None)
+        end_clip = None
+        if text.get("cta"):
+            f = work / "say_end.wav"
+            end_clip = await tts.speak(text["cta"], code, f)
+            job["voice_end"] = str(f)
+        lengths, end, tempo = slideshow.fit_lengths(per, clips, end_clip)
+        for sl, ln in zip(slides, lengths):
+            sl["length"] = ln
+        job["end"], job["tempo"] = end, tempo
+    except Exception as e:
+        log.warning("voice-over failed: %s", e)
+        for sl in slides:
+            sl.pop("voice", None)
+            sl.pop("length", None)
+        job.pop("voice_end", None)
+        notes.append(f"Made without voice: {e}"[:250])
+    return notes
 
 
 async def _run(work: Path) -> None:

@@ -52,7 +52,7 @@ def test_frames_have_brand_strips_text_and_transitions(tmp_path):
     assert mid.size == (1080, 1920)
     assert mid.getpixel((1070, 10)) == (255, 255, 255)                  # white top strip
     assert sum(mid.getpixel((10, 1900))) < 150                          # dark bottom strip
-    assert len(slideshow.detail_card(["Nickel Strip", "8 mm", ""])) == 3  # card + 2 lines
+    assert len(slideshow.detail_card(["Nickel Strip", "8 mm", ""])) == 2  # headline + big spec label
     assert slideshow.detail_card(["", "", ""]) == []
     assert slideshow.still(job, 6.0).getpixel((540, 900)) == (255, 255, 255)   # flash into the end card
     push = slideshow.still(job, 3.0)                                    # 1 -> 2 slides in from the right
@@ -102,7 +102,8 @@ def test_non_ai_page_create_make_and_post(monkeypatch):
         client.post("/login", data={"password": "abcdefghij"})
         page = client.get("/videos/nonai").text
         assert "Non-AI Video" in page and "AI Video" in page and 'value="p1"' in page
-        assert "Bright business" in page and "/videos/music/1-bright-business" in page and "no cost" in page
+        assert "Bright business" in page and "/videos/music/1-bright-business" in page and "Language and voice" in page
+        assert "Desi dhol" in page and 'value="hi"' in page and "Google voice key" in page
         assert client.get("/videos/music/1-bright-business").status_code == 200
         plan = [{"kind": "upload", "index": 0, "lines": ["My own photo", "Made in Noida", ""]},
                 {"kind": "product", "id": "p1", "lines": ["Nickel Strip 8 mm", "99.6% pure", "For 18650 packs"]}]
@@ -175,3 +176,92 @@ def test_library_filter_ai_and_non_ai_videos():
         assert "Picture one" in page and "Presenter one" not in page and 'href="/videos/library?kind=ai"' in page
         page = client.get("/videos/library").text
         assert "Picture one" in page and "Presenter one" in page and "Non-AI video" in page
+
+
+def _wav(path, seconds):
+    import wave
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(b"\x00\x10" * int(24000 * seconds))
+    return seconds
+
+
+def test_fit_lengths_makes_room_for_the_voice_and_stays_under_30():
+    lengths, end, tempo = slideshow.fit_lengths(3, [2.0, None, 1.0])
+    assert lengths == [3, 3, 3] and end == slideshow.END_SECONDS and tempo == 1.0
+    lengths, end, tempo = slideshow.fit_lengths(3, [4.5, 2.0], 2.5)
+    assert lengths[0] > 4.5 and end > 2.5 and tempo == 1.0
+    lengths, end, tempo = slideshow.fit_lengths(3, [4.0] * 9, 3.0)        # too much talk: faster voice, still <= 30
+    assert tempo > 1.0 and sum(lengths) + end <= 30
+    lengths, end, tempo = slideshow.fit_lengths(3, [9.0] * 9, 6.0)
+    assert tempo == slideshow.MAX_TEMPO and sum(lengths) + end <= 30 and min(lengths) >= slideshow.MIN_PER
+
+
+def test_indian_scripts_mix_with_english_words():
+    from PIL import features
+    from agent import lang
+    assert features.check("raqm")      # joins Indian letters correctly (comes with the Pillow wheel)
+    f = slideshow.Face(slideshow.FONT_BOLD, 60, "ta")
+    runs = f.runs("நிக்கல் Nickel Strip 8 mm")
+    assert len(runs) == 2 and runs[0][1] is f.indic and runs[1][1] is f.latin
+    assert slideshow.Face(slideshow.FONT_BOLD, 60, "hi").runs("निकल स्ट्रिप 8 mm")[0][1] is not None
+    assert len(slideshow.Face(slideshow.FONT_BOLD, 60, "hi").runs("निकल 8 mm")) == 1     # Poppins has Hindi letters
+    for code in lang.LANGS:
+        assert code in lang.CTA and code in lang.CTA_SUB
+        font = lang.script_font(code)
+        assert font is None or font.exists()
+        assert slideshow.end_card("93155 45821", "www.arambhika.com", code)[1]
+
+
+def test_hindi_video_with_voice_over(monkeypatch, tmp_path):
+    from agent import lang, tts
+    _setup()
+    async def picture(pid, pic=0):
+        return _jpg((90, 90, 90))
+    monkeypatch.setattr(nonai, "_product_picture", picture)
+    asked = {}
+
+    async def script(slides, seconds, code):
+        asked.update(code=code, n=len(slides))
+        return {"slides": [{"lines": ["निकल स्ट्रिप", "8 mm", "बैटरी पैक के लिए"], "say": "यह निकल स्ट्रिप बैटरी पैक के लिए बेस्ट है"},
+                           {"lines": ["होल्डर", "18650", ""], "say": ""}],
+                "cta": "आज ही WhatsApp करें", "title": "बैटरी पार्ट्स हिंदी में", "by": "claude"}
+    spoken = []
+
+    async def speak(text, code, out):
+        spoken.append((text, code))
+        return _wav(out, 4.5 if "बेस्ट" in text else 2.5)
+    monkeypatch.setattr(lang, "script", script)
+    monkeypatch.setattr(tts, "speak", speak)
+    monkeypatch.setattr(tts, "ready", lambda: True)
+    plan = [{"kind": "product", "id": "p1", "lines": ["Nickel Strip", "8 mm", "For packs"]},
+            {"kind": "product", "id": "p1", "lines": ["Holder", "18650", ""]}]
+    vid = nonai.create("Battery parts", "", "", plan, [], "6-desi-dhol", 3, language="hi", voice=True)
+    asyncio.run(nonai.make(vid))
+    v = video.get(vid)
+    assert v["status"] == "ready", v["error"]
+    assert asked == {"code": "hi", "n": 2} and [c for _, c in spoken] == ["hi", "hi"]
+    info = _probe(video.ad_path(vid))
+    # picture 1 grows to fit its 4.5 s sentence, picture 2 keeps 3 s, end card fits the closing line
+    assert info["audio"] and 10.0 < info["duration"] <= 30
+    assert v["title"].startswith("बैटरी पार्ट्स हिंदी में") and "Hindi" in json.loads(v["tags"])
+    assert v["lang"] == "hi" and not v["error"]
+
+
+def test_language_video_without_voice_key_or_claude_still_made(monkeypatch):
+    from agent import lang, tts
+    _setup()
+    async def picture(pid, pic=0):
+        return _jpg((90, 90, 90))
+    monkeypatch.setattr(nonai, "_product_picture", picture)
+
+    async def no_claude(slides, seconds, code):
+        raise RuntimeError("budget used up")
+    monkeypatch.setattr(lang, "script", no_claude)
+    plan = [{"kind": "product", "id": "p1", "lines": ["Nickel Strip", "8 mm", ""]}]
+    vid = nonai.create("", "", "", plan, [], "", 3, language="ta", voice=True)
+    asyncio.run(nonai.make(vid))
+    v = video.get(vid)
+    assert v["status"] == "ready" and "Made in English" in v["error"] and "Google voice key" in v["error"]

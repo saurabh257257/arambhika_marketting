@@ -193,3 +193,60 @@ def test_settings_change_types_and_replan():
     autovideo.replan(rows[0]["id"])
     with db.connect() as c:
         assert c.execute("SELECT product_ids FROM auto_plan WHERE id=?", (rows[0]["id"],)).fetchone()[0] != before
+
+
+def test_languages_per_slot_english_hindi_and_rotating_regional():
+    from agent import lang
+    _setup()
+    day = datetime(2026, 12, 22, tzinfo=config.TZ)
+    at = lambda h, m: day.replace(hour=h, minute=m)
+    assert autovideo.lang_for(at(9, 0)) == "en" and autovideo.lang_for(at(17, 0)) == "en"
+    assert autovideo.lang_for(at(13, 0)) == "hi"
+    seen = {autovideo.lang_for(at(19, 30) + timedelta(days=d)) for d in range(7)}
+    assert seen == set(lang.REGIONAL)                         # a new regional language each day, all 7 in a week
+    autovideo.top_up()
+    with db.connect() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM auto_plan WHERE status='planned' ORDER BY slot_at")]
+    for r in rows:
+        assert r["lang"] == autovideo.lang_for(datetime.fromisoformat(r["slot_at"]))
+        assert r["music"] in nonai.CATCHY
+    autovideo.save_settings(True, "09:00, 13:00", ["showcase", "cross"], "07:00", 5, 8, ["ta", "rotate"], ["gu", "pa"])
+    assert autovideo.lang_slots() == ["ta", "rotate"] and autovideo.regional() == ["gu", "pa"]
+    assert autovideo.lang_for(at(9, 0)) == "ta" and autovideo.lang_for(at(13, 0)) in ("gu", "pa")
+
+
+def test_auto_video_passes_its_language_to_the_maker(monkeypatch):
+    _setup()
+    db.set_setting("auto_langs", "hi")
+    autovideo.top_up()
+    got = {}
+    real = nonai.create
+
+    def create(*a, **k):
+        got.update(k)
+        return real(*a, **k)
+    monkeypatch.setattr(nonai, "create", create)
+    with db.connect() as c:
+        pid = c.execute("SELECT id FROM auto_plan WHERE status='planned' ORDER BY slot_at LIMIT 1").fetchone()["id"]
+    vid = autovideo.start(pid)
+    assert got["language"] == "hi" and got["voice"] is True and video.get(vid)["lang"] == "hi"
+
+
+def test_language_script_keeps_lines_and_drops_prices(monkeypatch):
+    from agent import core, lang
+    monkeypatch.setattr(config, "is_set", lambda name: True)
+
+    class R:
+        final = {"slides": [{"lines": ["निकल स्ट्रिप", "8 mm", "सिर्फ Rs 500 में"], "say": "बढ़िया निकल स्ट्रिप, सिर्फ ₹500"}],
+                 "cta": "WhatsApp करें", "title": "निकल स्ट्रिप"}
+    seen = {}
+
+    async def run(task, system, messages, tools, ctx=None, **kw):
+        seen.update(kw, system=system[0]["text"])
+        return R()
+    monkeypatch.setattr(core, "run", run)
+    out = asyncio.run(lang.script([{"lines": ["Nickel Strip", "8 mm", ""]}, {"lines": ["Holder", "", ""]}], [3, 3], "hi"))
+    assert seen["model"] == lang.MODEL and "Hindi" in seen["system"] and "price" in seen["system"]
+    assert out["slides"][0]["lines"][:2] == ["निकल स्ट्रिप", "8 mm"] and out["slides"][0]["lines"][2] == ""
+    assert "500" not in out["slides"][0]["say"]
+    assert out["slides"][1]["lines"] == ["Holder", "", ""]          # missing answer: keep the English line

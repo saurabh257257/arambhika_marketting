@@ -11,6 +11,7 @@
 .kind{display:inline-block;white-space:nowrap;border-radius:20px;padding:2px 10px;font-size:12px;font-weight:600;background:#e8f0f8;color:#2b5f8e}
 .kind.cross{background:#e9f7ef;color:#1e7a45}
 .kind.compare{background:#fdf1e3;color:#a35a00}
+.kind.lang{background:#fde8f3;color:#a3135f}
 .hist td{vertical-align:top;padding:6px 8px;border-bottom:1px solid var(--line);font-size:13px}
 .slotrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .slotrow select{width:auto}
@@ -37,6 +38,7 @@
     <div class="pitem" id="p{{ r.id }}">
       <div class="head">
         <span><span class="when">{{ r.slot_at|local }}</span> &nbsp;<span class="kind {{ r.kind }}">{{ r.kind_label }}</span>
+          <span class="kind lang">{{ r.lang_name }}</span>
           <span class="muted small">· {{ r.products|length }} products · {{ r.seconds }} s · music: {{ r.music_label }}</span></span>
         <span class="row">
           <form method="post" action="/videos/auto/{{ r.id }}/replan"><button class="small">Other products</button></form>
@@ -59,7 +61,7 @@
   {% if not auto.history %}<p class="muted">No auto videos made yet. Press <b>Run now</b> to make the first one.</p>{% else %}
   <table class="hist"><tbody>
   {% for r in auto.history %}<tr>
-    <td>{{ r.slot_at|local }}<br><span class="kind {{ r.kind }}">{{ r.kind_label }}</span></td>
+    <td>{{ r.slot_at|local }}<br><span class="kind {{ r.kind }}">{{ r.kind_label }}</span> <span class="kind lang">{{ r.lang_name }}</span></td>
     <td><b>{{ r.title }}</b><br><span class="muted small">{% for p in r.products %}{{ p.name }}{{ ', ' if not loop.last }}{% endfor %}</span></td>
     <td>
       {% if r.status == 'skipped' %}<span class="muted">Skipped</span><br><span class="muted small">{{ r.note }}</span>
@@ -84,10 +86,17 @@
   <label>Post times, IST (comma between them, one video each)
     <input name="slots" value="{{ auto.slots }}"></label>
   <div>
-    <label>Video type for each post time</label>
-    {% for t, kind in auto.slot_kinds %}<div class="slotrow"><span style="min-width:60px">{{ t }}</span>
-      <select name="kinds">{% for k, name in auto.kind_names.items() %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ name }}</option>{% endfor %}</select></div>{% endfor %}
+    <label>Video type and language for each post time</label>
+    {% for t, kind, lg in auto.slot_kinds %}<div class="slotrow"><span style="min-width:60px">{{ t }}</span>
+      <select name="kinds">{% for k, name in auto.kind_names.items() %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ name }}</option>{% endfor %}</select>
+      <select name="langs">{% for l in auto.langs %}<option value="{{ l.code }}" {{ 'selected' if l.code == lg }}>{{ l.name }}</option>{% endfor %}
+        <option value="{{ auto.rotate }}" {{ 'selected' if lg == auto.rotate }}>Rotate regional (new one each day)</option></select></div>{% endfor %}
     <ul class="muted small">{% for k, name in auto.kind_names.items() %}<li><b>{{ name }}</b>: {{ auto.kind_help[k] }}</li>{% endfor %}</ul>
+  </div>
+  <div>
+    <label>Languages for "Rotate regional", in this order</label>
+    <div class="slotrow">{% for l in auto.langs if l.code != 'en' %}<label style="flex-direction:row;align-items:center;gap:4px"><input type="checkbox" name="regional" value="{{ l.code }}" {{ 'checked' if l.code in auto.regional }} style="width:auto;margin:0"> {{ l.name }}</label>{% endfor %}</div>
+    <p class="muted small">Each video gets a voice-over and on-screen text in its language; product names, sizes and specs stay in English. No prices.</p>
   </div>
   <div class="two">
     <label>Make today's videos from (IST) <input type="time" name="make_time" value="{{ auto.make_time }}"></label>

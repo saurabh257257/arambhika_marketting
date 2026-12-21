@@ -156,11 +156,12 @@ def _result_text(value: Any) -> str:
 
 
 async def run(task: str, system: list[dict[str, Any]], messages: list[dict[str, Any]], tools: list[Tool],
-              ctx: Context | None = None, *, effort: str | None = None, max_turns: int = 8) -> Result:
+              ctx: Context | None = None, *, effort: str | None = None, max_turns: int = 8,
+              model: str | None = None) -> Result:
     """Run the agent until it calls the final tool. Returns that tool's input."""
     check_budget()
     s = db.all_settings()
-    model = s["reply_model"]
+    model = model or s["reply_model"]
     ctx = ctx or Context(task=task)
     by_name = {t.name: t for t in tools}
     final_tool = next(t for t in tools if t.final)

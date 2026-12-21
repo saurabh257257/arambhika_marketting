@@ -24,7 +24,7 @@ import re
 from datetime import datetime, time as dtime, timedelta, timezone
 from typing import Any
 
-from . import adstyle, config, db, library, nonai, slideshow, studio, video, ytmeta
+from . import adstyle, config, db, lang, library, nonai, slideshow, studio, video, ytmeta
 
 log = logging.getLogger("agent.autovideo")
 
@@ -66,6 +66,10 @@ CREATE INDEX IF NOT EXISTS idx_auto_plan ON auto_plan(status, slot_at);
 def init() -> None:
     with db.connect() as c:
         c.executescript(SCHEMA)
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(auto_plan)")}
+        if "lang" not in cols:   # 21 Dec 2026: language of each video (English or an Indian language)
+            c.execute("ALTER TABLE auto_plan ADD COLUMN lang TEXT DEFAULT 'en'")
+            c.execute("UPDATE auto_plan SET status='skipped', note='Planned again with languages' WHERE status='planned'")
 
 
 # ---------- settings ----------
@@ -89,8 +93,20 @@ def kinds() -> list[str]:
     return out or ["showcase", "cross", "showcase", "cross"]
 
 
+def lang_slots() -> list[str]:
+    """Language for each slot of the day: a language code or "rotate" (cycled when shorter than the slot list)."""
+    out = [x.strip().lower() for x in str(db.get_setting("auto_langs") or "").split(",")
+           if x.strip().lower() in lang.LANGS or x.strip().lower() == lang.ROTATE]
+    return out or ["en", "hi", "en", lang.ROTATE]
+
+
+def regional() -> list[str]:
+    return [c.strip().lower() for c in str(db.get_setting("auto_regional") or "").split(",")
+            if c.strip().lower() in lang.LANGS and c.strip().lower() != "en"] or list(lang.REGIONAL)
+
+
 def save_settings(on: bool, slot_text: str, kind_list: list[str], make_time: str, cooldown: int,
-                  max_waiting: int) -> None:
+                  max_waiting: int, lang_list: list[str] | None = None, regional_list: list[str] | None = None) -> None:
     parsed = [t for t in (_clock(x) for x in slot_text.split(",")) if t]
     if not parsed:
         raise ValueError("Give at least one post time, like 09:00, 13:00")
@@ -100,15 +116,25 @@ def save_settings(on: bool, slot_text: str, kind_list: list[str], make_time: str
         raise ValueError("Make time must look like 07:00")
     ks = [k for k in kind_list if k in KINDS][:len(parsed)]
     ks += ["showcase"] * (len(parsed) - len(ks))
-    old = (str(db.get_setting("auto_slots")), str(db.get_setting("auto_kinds")))
+    keys = ("auto_slots", "auto_kinds", "auto_langs", "auto_regional")
+    old = tuple(str(db.get_setting(k)) for k in keys)
+    if lang_list is not None:
+        ls = [x for x in lang_list if x in lang.LANGS or x == lang.ROTATE][:len(parsed)]
+        ls += ["en"] * (len(parsed) - len(ls))
+        db.set_setting("auto_langs", ", ".join(ls))
+    if regional_list is not None:
+        rs = [x for x in regional_list if x in lang.LANGS and x != "en"]
+        if not rs:
+            raise ValueError("Tick at least one language for the rotating slot")
+        db.set_setting("auto_regional", ", ".join(dict.fromkeys(rs)))
     db.set_setting("auto_on", bool(on))
     db.set_setting("auto_slots", ", ".join(f"{h:02d}:{m:02d}" for h, m in sorted(set(parsed))))
     db.set_setting("auto_kinds", ", ".join(ks))
     db.set_setting("auto_make_time", "%02d:%02d" % _clock(make_time))
     db.set_setting("auto_cooldown_days", max(0, min(30, int(cooldown))))
     db.set_setting("auto_max_waiting", max(1, min(40, int(max_waiting))))
-    if old != (str(db.get_setting("auto_slots")), str(db.get_setting("auto_kinds"))):
-        with db.connect() as c:   # plan again with the new times and types
+    if old != tuple(str(db.get_setting(k)) for k in keys):
+        with db.connect() as c:   # plan again with the new times, types and languages
             c.execute("UPDATE auto_plan SET status='skipped', note='Plan changed in settings' WHERE status='planned'")
     db.log("video", "Auto Non-AI settings saved")
     top_up()
@@ -480,8 +506,23 @@ def kind_for(at: datetime) -> str:
     return ks[i % len(ks)]
 
 
+def lang_for(at: datetime) -> str:
+    """The language of the video at this slot. "rotate" = the next regional language, a new one each day."""
+    local = at.astimezone(config.TZ)
+    hm = (local.hour, local.minute)
+    ss, ls = slots(), lang_slots()
+    i = ss.index(hm) if hm in ss else 0
+    code = ls[i % len(ls)]
+    if code == lang.ROTATE:
+        order = regional()
+        code = order[local.date().toordinal() % len(order)]
+    return lang.valid(code)
+
+
 def _music(rng: random.Random, avoid: str) -> str:
-    keys = [k for k, _, _ in nonai.TRACKS if k != avoid] or [k for k, _, _ in nonai.TRACKS]
+    """Only the catchy, beat-driven tracks (21 Dec 2026), never the same one twice in a row."""
+    pool = [k for k in nonai.CATCHY if nonai.track_path(k)] or [k for k, _, _ in nonai.TRACKS]
+    keys = [k for k in pool if k != avoid] or pool
     return rng.choice(keys)
 
 
@@ -501,16 +542,16 @@ def plan_one(kind: str, at: datetime, rng: random.Random | None = None, used: se
     title, description, tags = write_details(kind, fs, rng)
     return {"kind": kind, "product_ids": [f["id"] for f in fs], "slides": slides, "per": per_for(len(slides)),
             "title": title, "description": description, "tags": tags, "music": _music(rng, last_music),
-            "slot_at": db.iso(at.astimezone(timezone.utc))}
+            "slot_at": db.iso(at.astimezone(timezone.utc)), "lang": lang_for(at)}
 
 
 def _insert(p: dict) -> int:
     with db.connect() as c:
         return c.execute(
-            "INSERT INTO auto_plan(kind,product_ids,slides,per,title,description,tags,music,slot_at,status,created_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO auto_plan(kind,product_ids,slides,per,title,description,tags,music,slot_at,status,created_at,"
+            "lang) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (p["kind"], json.dumps(p["product_ids"]), json.dumps(p["slides"]), p["per"], p["title"], p["description"],
-             json.dumps(p["tags"]), p["music"], p["slot_at"], "planned", db.iso())).lastrowid
+             json.dumps(p["tags"]), p["music"], p["slot_at"], "planned", db.iso(), p.get("lang") or "en")).lastrowid
 
 
 def top_up() -> int:
@@ -583,7 +624,7 @@ def start(plan_id: int) -> int:
         replan(plan_id)
         r = _row(plan_id)
     vid = nonai.create(r["title"], r["description"], ",".join(json.loads(r["tags"])), json.loads(r["slides"]), [],
-                       r["music"], int(r["per"]))
+                       r["music"], int(r["per"]), language=r["lang"] or "en", voice=True)
     with db.connect() as c:
         c.execute("UPDATE auto_plan SET status='making', video_id=? WHERE id=?", (vid, plan_id))
     return vid
@@ -790,6 +831,7 @@ def view() -> dict[str, Any]:
                          for i in json.loads(r["product_ids"])]
         r["kind_label"] = KINDS.get(r["kind"], r["kind"])
         r["music_label"] = track_names.get(r["music"], r["music"])
+        r["lang_name"] = lang.name(r.get("lang") or "en")
         r["seconds"] = len(json.loads(r["slides"])) * int(r["per"]) + int(slideshow.END_SECONDS)
         r["post"] = posts.get(r.get("video_id"))
     waiting = {w["video_id"] for w in waiting_ok()}
@@ -798,7 +840,9 @@ def view() -> dict[str, Any]:
     s = db.all_settings()
     return {"next": nxt, "history": hist, "waiting": len(waiting), "on": bool(s.get("auto_on")),
             "slots": ", ".join(f"{h:02d}:{m:02d}" for h, m in slots()),
-            "slot_kinds": [(f"{h:02d}:{m:02d}", kinds()[i % len(kinds())]) for i, (h, m) in enumerate(slots())],
+            "slot_kinds": [(f"{h:02d}:{m:02d}", kinds()[i % len(kinds())], lang_slots()[i % len(lang_slots())])
+                           for i, (h, m) in enumerate(slots())],
+            "langs": lang.choices(), "regional": regional(), "rotate": lang.ROTATE,
             "make_time": s.get("auto_make_time") or "07:00", "cooldown": s.get("auto_cooldown_days"),
             "max_waiting": s.get("auto_max_waiting"), "kind_names": KINDS, "kind_help": KIND_HELP,
             "products": len(_products())}
