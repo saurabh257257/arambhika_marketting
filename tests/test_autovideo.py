@@ -25,6 +25,7 @@ def _setup(n_copies: int = 1):
     studio.init()
     autovideo.init()
     db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
+    db.set_setting("auto_clean_21dec", True)     # the one-time clean has its own test
     with db.connect() as c:
         for k in range(n_copies):
             for i, (cat, name, sku) in enumerate(CATS):
@@ -522,3 +523,44 @@ def test_run_now_box_uses_chosen_type_language_and_save_only(monkeypatch):
     w = autovideo.waiting_ok()
     assert [x["video_id"] for x in w] == [row["video_id"]] and w[0]["hold"] == autovideo.SAVE_ONLY
     assert autovideo.schedule_waiting() == 0     # auto-post leaves a Save only video alone
+
+
+def test_clean_and_replan_keeps_posted_and_rebuilds(monkeypatch):
+    _setup(n_copies=3)
+    monkeypatch.setattr(autovideo, "_spawn", lambda pid, vid: None)
+    db.set_setting("auto_clean_21dec", True)
+    autovideo.top_up()
+    p1, p2 = _planned_id(), None
+    v1 = autovideo.start(p1)
+    _make_ready(v1)
+    autovideo.sync_status()
+    autovideo.approve(v1)                       # scheduled, not on YouTube yet
+    p2 = _planned_id()
+    v2 = autovideo.start(p2)
+    _make_ready(v2)
+    video.update(v2, status="published", youtube_id="yt2")
+    with db.connect() as c:
+        c.execute("UPDATE auto_plan SET status='made' WHERE id=?", (p2,))
+        c.execute("INSERT INTO video_posts(video_id,platform,post_at,status,created_at) VALUES(?,?,?,?,?)",
+                  (v2, "youtube", db.iso(), "posted", db.iso()))
+    r = _client().post("/videos/auto/clean", data={"back_to": "/videos/schedule"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/videos/schedule")
+    with db.connect() as c:
+        assert c.execute("SELECT status FROM video_posts WHERE video_id=?", (v1,)).fetchone()[0] == "cancelled"
+        assert c.execute("SELECT status FROM video_posts WHERE video_id=?", (v2,)).fetchone()[0] == "posted"
+        assert c.execute("SELECT COUNT(*) FROM auto_plan WHERE status='planned'").fetchone()[0] >= 5
+    assert video.get(v1)["status"] == "rejected" and video.get(v2)["status"] == "published"
+    assert autovideo._row(p2)["status"] == "made" and autovideo._row(p1)["status"] == "skipped"
+
+
+def test_one_time_clean_runs_on_first_tick(monkeypatch):
+    _setup(n_copies=2)
+    db.set_setting("auto_clean_21dec", False)
+    monkeypatch.setattr(autovideo, "_spawn", lambda pid, vid: None)
+    autovideo.top_up()
+    first = _planned_id()
+    asyncio.run(autovideo.tick())
+    assert autovideo._row(first)["status"] == "skipped" and db.get_setting("auto_clean_21dec")
+    again = _planned_id()
+    asyncio.run(autovideo.tick())
+    assert autovideo._row(again)["status"] in ("planned", "making")
