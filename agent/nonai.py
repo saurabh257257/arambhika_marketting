@@ -301,7 +301,7 @@ async def _language_and_voice(vid: int, v: Any, job: dict, work: Path, code: str
     if not voice:
         return notes
     if not tts.ready():
-        notes.append("No voice-over yet: add the Google voice key on the Keys page.")
+        notes.append("Voice-over is turned off in settings.")
         return notes
     try:
         clips: list[float | None] = []
