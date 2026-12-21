@@ -18,7 +18,7 @@
 </div>
 <p class="muted small">
   {% if auto.paused %}<b class="held">Paused.</b> Nothing is made or posted by itself. Un-pause under <a href="#posting">posting</a>.
-  {% elif auto.on %}<b>On.</b> Every day from {{ auto.make_time }} IST the videos planned for today are made on our server (under 30 s each) and put in the <a href="/videos/library?kind=nonai">Library</a>.
+  {% elif auto.on %}<b>On.</b> Every day from {{ auto.make_time }} IST the videos planned for today and tomorrow are made on our server, so tomorrow's posts are scheduled a day ahead (under 30 s each) and put in the <a href="/videos/library?kind=nonai">Library</a>.
   {% else %}<b>Off.</b> Nothing is made by itself; <b>Run now</b> still makes the next one.{% endif %}
   {% if auto.auto_post %}Made videos go on the YouTube schedule by themselves (at most {{ auto.daily_cap }} a day).{% else %}Nothing goes to YouTube until you press <b>Approve</b>. Then it posts at its time.{% endif %} All times are IST.
   <b>Run now</b> lets you pick the type and language, then makes the next planned video at once. Products are taken from arambhika.com ({{ auto.products }} with a price and pictures).

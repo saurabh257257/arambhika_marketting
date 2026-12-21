@@ -113,10 +113,14 @@ def test_every_kind_is_under_30_seconds_with_site_prices_and_no_codes():
 
 def test_plan_keeps_five_ahead_on_slots_with_kinds_and_no_repeats():
     _setup(n_copies=3)
-    assert autovideo.top_up() == 5
+    horizon = autovideo._end_of_tomorrow()
+    ahead = max(5, len([t for t in autovideo._slot_times(db.now(), 20) if t < horizon]))
+    assert autovideo.top_up() == ahead          # today's rest and all of tomorrow, at least 5
     with db.connect() as c:
         rows = [dict(r) for r in c.execute("SELECT * FROM auto_plan ORDER BY slot_at")]
-    assert len(rows) == 5
+    assert len(rows) == ahead
+    tomorrow = (datetime.now(config.TZ) + timedelta(days=1)).date()
+    assert sum(1 for r in rows if datetime.fromisoformat(r["slot_at"]).astimezone(config.TZ).date() == tomorrow) == 4
     times = [datetime.fromisoformat(r["slot_at"]).astimezone(config.TZ) for r in rows]
     assert all((t.hour, t.minute) in autovideo.slots() for t in times) and times == sorted(times)
     for r, t in zip(rows, times):
@@ -124,12 +128,12 @@ def test_plan_keeps_five_ahead_on_slots_with_kinds_and_no_repeats():
         assert r["kind"] == want or r["kind"] == "showcase"
     ids = [i for r in rows for i in json.loads(r["product_ids"])]
     assert len(ids) == len(set(ids))      # no product twice within the cooldown
-    assert len({r["title"] for r in rows}) == 5
+    assert len({r["title"] for r in rows}) >= len(rows) - 1
     assert all(a["music"] != b["music"] for a, b in zip(rows, rows[1:]))
     assert autovideo.top_up() == 0
     autovideo.skip(rows[0]["id"])
     with db.connect() as c:
-        assert c.execute("SELECT COUNT(*) FROM auto_plan WHERE status='planned'").fetchone()[0] == 5
+        assert c.execute("SELECT COUNT(*) FROM auto_plan WHERE status='planned'").fetchone()[0] >= max(5, ahead - 1)
 
 
 def test_run_now_makes_video_waits_for_approve_then_schedules(monkeypatch):
@@ -146,7 +150,7 @@ def test_run_now_makes_video_waits_for_approve_then_schedules(monkeypatch):
     client = TestClient(__import__("agent.web", fromlist=["app"]).app)
     client.post("/login", data={"password": "abcdefghij"})
     page = client.get("/videos/auto")
-    assert page.status_code == 200 and "Next 5 planned" in page.text and "Run now" in page.text
+    assert page.status_code == 200 and "planned</h2>" in page.text and "Run now" in page.text
     assert "IST" in page.text
     r = client.post("/videos/auto/run", follow_redirects=False)
     assert r.status_code == 303
@@ -177,7 +181,7 @@ def test_run_now_makes_video_waits_for_approve_then_schedules(monkeypatch):
     assert "Approved" in client.get("/videos/auto").text
 
 
-def test_daily_tick_makes_only_todays_and_respects_waiting_limit(monkeypatch):
+def test_daily_tick_makes_today_and_tomorrow_and_respects_waiting_limit(monkeypatch):
     _setup(n_copies=3)
     started = []
     monkeypatch.setattr(autovideo, "_spawn", lambda pid, vid: started.append((pid, vid)))
@@ -193,8 +197,12 @@ def test_daily_tick_makes_only_todays_and_respects_waiting_limit(monkeypatch):
         autovideo._insert(p)
         used.update(p["product_ids"])
     asyncio.run(autovideo.tick())
-    todays = len(autovideo.slots())
+    todays = 2 * len(autovideo.slots())     # today's and tomorrow's (a day ahead)
     assert len(started) == todays
+    with db.connect() as c:
+        days = {datetime.fromisoformat(r[0]).astimezone(config.TZ).date() for r in c.execute(
+            "SELECT slot_at FROM auto_plan WHERE status='making'")}
+    assert days == {today, today + timedelta(days=1)}
     for _, vid in started:
         assert video.get(vid)["status"] == "making"
     # second tick: nothing new

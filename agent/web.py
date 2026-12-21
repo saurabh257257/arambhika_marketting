@@ -1242,7 +1242,7 @@ async def video_auto_change(pid: int, kind: str = Form(...), lang: str = Form(..
 @app.post("/videos/auto/{pid}/skip")
 async def video_auto_skip(pid: int):
     autovideo.skip(pid)
-    return back("/videos/auto", "Skipped. Another video was planned in its place.")
+    return back("/videos/auto", "Skipped. That slot gets no video; the plan still runs to the end of tomorrow.")
 
 
 @app.post("/videos/auto/{pid}/replan")
