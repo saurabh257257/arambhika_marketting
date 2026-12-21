@@ -1228,6 +1228,14 @@ async def video_auto_posting(mode: str = Form("auto"), paused: str = Form(""), d
     return back(_auto_back(back_to), msg)
 
 
+@app.post("/videos/auto/clean")
+async def video_auto_clean(back_to: str = Form("/videos/auto")):
+    n = await asyncio.to_thread(autovideo.clean_and_replan)
+    return back(_auto_back(back_to), f"Cleaned: {n['posts']} scheduled auto post(s) cancelled, {n['videos']} made "
+                                     "video(s) removed, plan made again. Today's and tomorrow's videos are made in "
+                                     "the next minutes. Nothing already on YouTube was touched.")
+
+
 @app.post("/videos/auto/{pid}/change")
 async def video_auto_change(pid: int, kind: str = Form(...), lang: str = Form(...),
                             back_to: str = Form("/videos/auto")):

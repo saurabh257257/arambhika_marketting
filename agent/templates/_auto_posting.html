@@ -11,3 +11,8 @@
   <p class="muted small">Videos that fail are never posted. A video with a missing picture, or a product that lost its price or picture on the website, is held for your OK or planned again with other products. Each product picture shows its name, technical details and the price from arambhika.com; premium products get a gold PREMIUM header.</p>
   <button class="primary">Save</button>
 </form>
+<form method="post" action="/videos/auto/clean" class="card" onsubmit="return confirm('Cancel all auto videos that are planned or scheduled but not on YouTube yet, and plan them again with the current rules? Videos already on YouTube stay.')">
+  <input type="hidden" name="back_to" value="{{ back_to }}">
+  <div class="row between"><span class="small"><b>Clean and plan again</b>: drops every auto video not yet on YouTube and makes a fresh plan with the current rules.</span>
+  <button>Clean and plan again</button></div>
+</form>

@@ -958,10 +958,50 @@ def _made_today(now: datetime) -> int:
                          ).fetchone()[0]
 
 
+def clean_and_replan(note: str = "Cleaned: planned again with the current rules") -> dict:
+    """Start the upcoming auto videos again (Saurabh, 21 Dec 2026, after many rule changes in one day).
+    Nothing already on YouTube or being uploaded is touched. Auto posts still waiting on our schedule are
+    cancelled (videos go to YouTube only at their post time, so YouTube holds none of them yet), their made
+    videos are removed from the Library, planned ones are dropped, and the plan is made again; the minute loop
+    then makes today's and tomorrow's videos with the current look, languages, prices and wording."""
+    counts = {"posts": 0, "videos": 0, "planned": 0}
+    with db.connect() as c:
+        rows = c.execute(
+            "SELECT a.id, a.status, a.video_id, v.status AS vstatus FROM auto_plan a LEFT JOIN videos v "
+            "ON v.id=a.video_id WHERE a.status IN ('planned','making','made','failed')").fetchall()
+        for r in rows:
+            vid = r["video_id"]
+            if vid:
+                live = c.execute("SELECT 1 FROM video_posts WHERE video_id=? AND platform='youtube' AND status IN "
+                                 "('posting','posted')", (vid,)).fetchone()
+                if live or r["vstatus"] == "published":
+                    continue   # already on YouTube (or going up right now): left alone
+                counts["posts"] += c.execute("UPDATE video_posts SET status='cancelled' WHERE video_id=? AND "
+                                             "status IN ('scheduled','failed')", (vid,)).rowcount
+                if r["vstatus"] in ("ready", "making", "failed"):
+                    c.execute("UPDATE videos SET status='rejected', error=?, updated_at=? WHERE id=?",
+                              (note[:200], db.iso(), vid))
+                    counts["videos"] += 1
+            elif r["status"] == "planned":
+                counts["planned"] += 1
+            c.execute("UPDATE auto_plan SET status='skipped', note=? WHERE id=?", (note[:300], r["id"]))
+    db.set_setting("auto_full_day", "")
+    top_up()
+    db.log("video", f"Auto videos cleaned and planned again: {counts['posts']} scheduled post(s) cancelled, "
+                    f"{counts['videos']} made video(s) removed, {counts['planned']} planned dropped")
+    db.notify("info", f"Auto video plan cleaned and made again ({counts['posts']} scheduled post(s) cancelled, "
+                      f"{counts['videos']} video(s) removed). Today's and tomorrow's videos are being made now.",
+              "/videos/auto")
+    return counts
+
+
 async def tick() -> None:
     """Every minute: keep the plan filled, drop missed slots, make today's videos after the make time, and in
     auto-post mode put made videos on the schedule."""
     sync_status()
+    if not db.get_setting("auto_clean_21dec"):   # his ask (21 Dec 2026): clean the plan once after the changes
+        db.set_setting("auto_clean_21dec", True)
+        clean_and_replan()
     s = db.all_settings()
     if not s.get("auto_on") or s.get("kill_switch") or s.get("auto_paused"):
         return
