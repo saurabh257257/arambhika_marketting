@@ -33,9 +33,9 @@ KEYS: list[tuple[str, str, str]] = [
     ("HEYGEN_API_KEY", "HeyGen API key", "HeyGen > Settings > API"),
     ("YOUTUBE_CLIENT_ID", "YouTube OAuth client ID", "From youtube\\client_secret.json (Desktop client)"),
     ("YOUTUBE_CLIENT_SECRET", "YouTube OAuth client secret", "From youtube\\client_secret.json"),
-    ("GOOGLE_TTS_API_KEY", "Google voice key (Text-to-Speech)",
+    ("GOOGLE_TTS_API_KEY", "Google voice key (optional)",
      "console.cloud.google.com > APIs & Services > Credentials > Create credentials > API key, restricted to "
-     "Cloud Text-to-Speech API (enable that API first). For the voice-over in picture videos; free up to 1M characters a month."),
+     "Cloud Text-to-Speech API (enable that API first). Not needed: picture videos use free voices (Microsoft edge-tts, then gTTS); with this key Google's voice goes first."),
     ("YOUTUBE_REFRESH_TOKEN", "YouTube refresh token", "From youtube\\token.json after signing in with upload, readonly and force-ssl scopes"),
 ]
 SECRET_NAMES = {k for k, _, _ in KEYS} | {"SESSION_SECRET", "WA_VERIFY_TOKEN"}

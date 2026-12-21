@@ -103,7 +103,7 @@ def test_non_ai_page_create_make_and_post(monkeypatch):
         page = client.get("/videos/nonai").text
         assert "Non-AI Video" in page and "AI Video" in page and 'value="p1"' in page
         assert "Bright business" in page and "/videos/music/1-bright-business" in page and "Language and voice" in page
-        assert "Desi dhol" in page and 'value="hi"' in page and "Google voice key" in page
+        assert "Desi dhol" in page and 'value="hi"' in page and "free Indian voices" in page
         assert client.get("/videos/music/1-bright-business").status_code == 200
         plan = [{"kind": "upload", "index": 0, "lines": ["My own photo", "Made in Noida", ""]},
                 {"kind": "product", "id": "p1", "lines": ["Nickel Strip 8 mm", "99.6% pure", "For 18650 packs"]}]
@@ -260,8 +260,44 @@ def test_language_video_without_voice_key_or_claude_still_made(monkeypatch):
     async def no_claude(slides, seconds, code):
         raise RuntimeError("budget used up")
     monkeypatch.setattr(lang, "script", no_claude)
+
+    async def no_voice(text, code, out):
+        raise RuntimeError("no voice service answered")
+    monkeypatch.setattr(tts, "speak", no_voice)
     plan = [{"kind": "product", "id": "p1", "lines": ["Nickel Strip", "8 mm", ""]}]
     vid = nonai.create("", "", "", plan, [], "", 3, language="ta", voice=True)
     asyncio.run(nonai.make(vid))
     v = video.get(vid)
-    assert v["status"] == "ready" and "Made in English" in v["error"] and "Google voice key" in v["error"]
+    assert v["status"] == "ready" and "Made in English" in v["error"] and "Made without voice" in v["error"]
+
+
+def test_free_voices_edge_first_then_gtts_and_google_only_with_key(monkeypatch, tmp_path):
+    from agent import config, tts
+    _setup()
+    calls = []
+
+    def fake(name, ok):
+        async def fn(text, code, out):
+            calls.append(name)
+            if not ok:
+                raise RuntimeError(name + " down")
+            _wav(out, 1.5)
+        return fn
+    monkeypatch.setattr(tts, "_google", fake("google", True))
+    monkeypatch.setattr(tts, "_edge", fake("edge", False))
+    monkeypatch.setattr(tts, "_gtts", fake("gtts", True))
+    monkeypatch.setattr(tts, "google_ready", lambda: False)
+    assert asyncio.run(tts.speak("नमस्ते", "hi", tmp_path / "a.wav")) == 1.5
+    assert calls == ["edge", "gtts"] and tts.used_this_month() == 6
+    calls.clear()
+    monkeypatch.setattr(tts, "google_ready", lambda: True)
+    asyncio.run(tts.speak("hello", "en", tmp_path / "b.wav"))
+    assert calls == ["google"]
+    monkeypatch.setattr(tts, "_gtts", fake("gtts", False))
+    monkeypatch.setattr(tts, "google_ready", lambda: False)
+    try:
+        asyncio.run(tts.speak("x", "pa", tmp_path / "c.wav"))
+        raise AssertionError("should fail")
+    except RuntimeError as e:
+        assert "edge down" in str(e) and "gtts down" in str(e)
+    assert tts.EDGE_VOICES["hi"] and not tts.EDGE_VOICES["pa"]

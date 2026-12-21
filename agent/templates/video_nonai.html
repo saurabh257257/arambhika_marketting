@@ -74,8 +74,8 @@
   <p class="muted small">Type your lines in English. For another language the agent puts them into that language (product names, sizes and
     specs stay in English) and writes a short spoken line for each picture (about 1 US cent of Claude credit). The end card says
     "Order on WhatsApp" in the same language.
-    {% if voice_ready %}Voice: Google, {{ '{:,}'.format(voice_chars) }} of {{ '{:,}'.format(voice_free) }} free characters used this month.
-    {% else %}<b>Voice is off until the Google voice key is added on the <a href="/keys">Keys</a> page</b>; videos are still made, with music only.{% endif %}</p>
+    Voice: free Indian voices (Microsoft, with Google Translate's voice as a backup; Punjabi uses the backup),
+    {{ '{:,}'.format(voice_chars) }} characters spoken this month. If no voice answers, the video is still made with text and music.</p>
 
   <h2 id="music-pick">3. Music</h2>
   <div class="tracks">
