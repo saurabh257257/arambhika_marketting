@@ -1,5 +1,6 @@
 <section class="card" id="plan">
-  <h2>Next {{ auto.next|length }} planned</h2>
+  <h2>Coming up: today, tomorrow and next</h2>
+  <p class="muted small">Every video from today on, with where it is: planned, being made, scheduled on YouTube, or posted. Type and language can be changed while it is still planned.</p>
   {% if not auto.next %}<p class="muted">Nothing planned: no website products with a price and a picture yet. Refresh products on Knowledge base > Products.</p>{% endif %}
   <div class="plan">
   {% for r in auto.next %}
@@ -7,8 +8,9 @@
       <div class="head">
         <span><span class="when">{{ r.slot_at|local }}</span> &nbsp;<span class="kind {{ r.kind }}">{{ r.kind_label }}</span>
           <span class="kind lang">{{ r.lang_name }}</span>
+          <span class="state {{ r.state[0] }}">{{ r.state[1] }}</span>
           <span class="muted small">{% if r.opening_label %}· opens: {{ r.opening_label }} {% endif %}· {{ r.products|length }} products · {{ r.seconds }} s · music: {{ r.music_label }}</span></span>
-        <span class="row">
+        {% if r.status == 'planned' %}<span class="row">
           <form method="post" action="/videos/auto/{{ r.id }}/change" class="row">
             <input type="hidden" name="back_to" value="{{ back_to }}#p{{ r.id }}">
             <select name="kind" class="small" style="width:auto" aria-label="Video type">{% for k, name in auto.kind_names.items() %}<option value="{{ k }}" {{ 'selected' if k == r.kind }}>{{ name }}</option>{% endfor %}</select>
@@ -16,7 +18,8 @@
             <button class="small">Change</button></form>
           <form method="post" action="/videos/auto/{{ r.id }}/replan"><button class="small">Other products</button></form>
           <form method="post" action="/videos/auto/{{ r.id }}/skip"><button class="small">Skip</button></form>
-        </span>
+        </span>{% elif r.state[0] == 'held' %}<form method="post" action="/videos/{{ r.video_id }}/approve"><input type="hidden" name="back_to" value="{{ back_to }}#plan"><button class="small primary">Approve</button></form>
+        {% elif r.video_id %}<a class="small" href="/videos/library#v{{ r.video_id }}">Library</a>{% endif %}
       </div>
       <div><b>{{ r.title }}</b></div>
       <div class="prods">{% for p in r.products %}<a class="prod" href="{{ p.link or '#' }}" target="_blank" rel="noopener">
