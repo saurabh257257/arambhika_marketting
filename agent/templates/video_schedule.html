@@ -50,8 +50,8 @@
 <ul class="steps">
 {% for p in items %}<li><b>{{ p.product_name or p.title }}</b><br>
   <span class="muted small">{{ p.post_at|local }} ·
-  {% if p.status == 'scheduled' %}{{ 'Waiting' if platform == 'youtube' else 'Saved (Instagram posting comes later)' }}
-  {% elif p.status == 'posted' %}Posted{% if platform == 'youtube' %} · <a href="https://youtube.com/shorts/{{ p.result }}" target="_blank" rel="noopener">Watch</a>{% endif %}
+  {% if p.status == 'scheduled' %}{{ 'Waiting' if platform == 'youtube' or ig_set else 'Saved (waits until Instagram is connected)' }}
+  {% elif p.status == 'posted' %}Posted{% if platform == 'youtube' %} · <a href="https://youtube.com/shorts/{{ p.result }}" target="_blank" rel="noopener">Watch</a>{% elif p.result.startswith('https://') %} · <a href="{{ p.result }}" target="_blank" rel="noopener">Watch</a>{% endif %}
   {% elif p.status == 'posting' %}Posting now
   {% else %}<span class="error">Failed: {{ p.result[:200] }}</span>{% endif %}</span>
   {% if p.status in ['scheduled', 'failed'] %}<form method="post" action="/videos/schedule/{{ p.id }}/cancel" class="inline"><button class="link small">Cancel</button></form>{% endif %}
@@ -69,9 +69,16 @@
     {{ listing(yt_posts, 'youtube') }}
   </section>
   <section class="card" id="instagram">
-    <h2>Instagram</h2>
+    <h2>Instagram {% if ig and ig.username %}<span class="muted small">· @{{ ig.username }}</span>{% endif %}</h2>
     {{ picker('instagram') }}
-    <p class="muted small">Instagram is not connected yet. The plan is saved here and will post once Instagram is linked.</p>
+    {% if not ig_set %}<p class="muted small">Instagram is not connected yet. Add the Instagram token on the <a href="/keys">Keys</a> page. Plans saved here wait until then.</p>
+    {% elif ig_err %}<p class="error small">Instagram check failed: {{ ig_err }}</p>
+    {% else %}<p class="muted small">Posted as a public Reel at that time.</p>{% endif %}
+    <form method="post" action="/videos/instagram/mirror" class="row">
+      <label style="flex-direction:row;align-items:center;gap:8px;justify-content:flex-start"><input type="checkbox" name="on" value="1" {{ 'checked' if settings.instagram_mirror }} style="width:auto;margin:0"> <span>Also post every scheduled YouTube video here as a Reel, right after YouTube</span></label>
+      <button class="small">Save</button>
+    </form>
+    {% if settings.instagram_mirror and settings.youtube_privacy != 'public' %}<p class="muted small">Paused while YouTube videos are {{ settings.youtube_privacy }}: Instagram posts are always public.</p>{% endif %}
     {{ listing(ig_posts, 'instagram') }}
   </section>
 </div>

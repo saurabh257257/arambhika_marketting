@@ -2,8 +2,8 @@
 
 One small Python service that runs Arambhika's marketing from one password-protected web dashboard
 (works on phone): WhatsApp chats with smart Claude replies, approvals, hot leads, knowledge base,
-products from Zoho Commerce, activity log and a kill switch. Daily videos (HeyGen to YouTube) and
-Instagram come next.
+products from Zoho Commerce, activity log and a kill switch. Daily videos go to YouTube as Shorts and
+to Instagram as Reels (`agent/instagram.py`, token on the Keys page).
 
 ## How it works
 

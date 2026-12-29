@@ -688,14 +688,27 @@ async def publish(vid: int, plain: bool = False) -> None:
     db.notify("info", f"Posted on YouTube: {v['title']}", f"https://youtube.com/shorts/{yt_id}")
 
 
+async def post_file(vid: int, plain: bool = False) -> Path:
+    """The file to post: the ad version when it is done (unless plain), else the plain video."""
+    ad = ad_path(vid)
+    if not plain and (get(vid)["ad_status"] or "") == "done" and ad.exists():
+        return ad
+    return plain_path(vid) if plain_path(vid).exists() else await keep_plain(vid)
+
+
+async def upload_instagram(vid: int) -> str:
+    """Post the same file as a Reel. Returns the link to it."""
+    from . import instagram, ytmeta
+    v = get(vid)
+    tags = ytmeta.clean_tags(json.loads(v["tags"] or "[]"))
+    return await instagram.post_reel(await post_file(vid), instagram.caption(
+        v["title"] or v["product_name"] or "", v["description"], tags))
+
+
 async def upload_youtube(vid: int, plain: bool = False) -> str:
     """Upload the Library copy (ad version when there is one) to YouTube. The file stays in the Library."""
     v = get(vid)
-    ad = ad_path(vid)
-    if not plain and (v["ad_status"] or "") == "done" and ad.exists():
-        path = ad
-    else:
-        path = plain_path(vid) if plain_path(vid).exists() else await keep_plain(vid)
+    path = await post_file(vid, plain)
     from . import ytmeta
     tags = ytmeta.clean_tags(json.loads(v["tags"] or "[]"))
     return await youtube.upload(path, ytmeta.final_title(v["title"], v["product_name"] or ""),
