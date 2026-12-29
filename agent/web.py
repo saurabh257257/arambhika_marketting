@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import (auth, autovideo, ytstats, lang, tts, brain, cardmaker, config, core, costs, db, faces, guard, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
+from . import (auth, autovideo, ytstats, lang, tts, brain, cardmaker, config, core, costs, db, faces, guard, instagram, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
                website, youtube, ytmeta, zoho)
 
 log = logging.getLogger("agent")
@@ -542,7 +542,7 @@ async def overview(request: Request):
         leads = c.execute("SELECT * FROM contacts WHERE lead_score>=? ORDER BY last_message_at DESC LIMIT 5",
                           (db.get_setting("hot_lead_score"),)).fetchall()
     missing = [label for name, label, _ in config.KEYS
-               if not name.startswith(("HEYGEN", "YOUTUBE", "META_WABA")) and not config.is_set(name)]
+               if not name.startswith(("HEYGEN", "YOUTUBE", "INSTAGRAM", "META_WABA")) and not config.is_set(name)]
     return render(request, "overview.html", notes=notes, stats=stats, leads=leads, missing=missing)
 
 
@@ -1313,9 +1313,10 @@ async def video_schedule_page(request: Request, v: int = 0):
     lib = studio.library_rows()
     ready = [x for x in lib["done"] if x["status"] in ("ready", "published")]
     ctx = await _youtube_context()
+    ig, ig_err = await _fast("instagram_account", instagram.account, 600, {}) if instagram.connected() else ({}, "")
     soon = (datetime.now(config.TZ) + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
     return render(request, "video_schedule.html", ready=ready, pick=v, yt_posts=studio.posts("youtube"),
-                  ig_posts=studio.posts("instagram"), default_when=soon.strftime("%Y-%m-%dT%H:%M"),
+                  ig_posts=studio.posts("instagram"), ig=ig, ig_err=ig_err, ig_set=instagram.connected(), default_when=soon.strftime("%Y-%m-%dT%H:%M"),
                   auto=await asyncio.to_thread(autovideo.view), **ctx)
 
 
@@ -1327,9 +1328,18 @@ async def video_schedule_add(video_id: int = Form(0), platform: str = Form(...),
         return back(f"/videos/schedule#{platform}", str(e) or "Check the time")
     if platform == "youtube":
         msg = "Scheduled on YouTube."
+    elif instagram.connected():
+        msg = "Scheduled on Instagram."
     else:
-        msg = "Saved on the Instagram schedule. Instagram posting is connected later; nothing is posted yet."
+        msg = "Saved on the Instagram schedule. Nothing is posted until Instagram is connected on the Keys page."
     return back(f"/videos/schedule#{platform}", msg)
+
+
+@app.post("/videos/instagram/mirror")
+async def video_instagram_mirror(on: str = Form("")):
+    db.set_setting("instagram_mirror", bool(on))
+    return back("/videos/schedule#instagram", "Saved. New YouTube videos also go on Instagram." if on else
+                "Saved. Only videos you schedule here go on Instagram.")
 
 
 @app.post("/videos/schedule/{pid}/cancel")
@@ -1695,6 +1705,9 @@ async def keys_save(request: Request):
             updates[name] = ""
     if updates:
         config.set_values(updates)
+        if "INSTAGRAM_ACCESS_TOKEN" in updates:
+            instagram.forget_cache()
+            _fast_cache.pop("instagram_account", None)
         db.log("security", "Keys updated: " + ", ".join(sorted(updates)))
     return back("/keys", f"Saved {len(updates)} key(s)" if updates else "Nothing changed")
 
@@ -1717,6 +1730,10 @@ async def keys_test(what: str):
         if what == "zoho":
             n = await zoho.sync_products()
             return back("/keys", f"Zoho works. {n} products synced.")
+        if what == "instagram":
+            acc = await instagram.account(force=True)
+            _fast_cache.pop("instagram_account", None)
+            return back("/keys", f"Instagram works. Reels will go to @{acc.get('username', '')}.")
     except Exception as e:
         return back("/keys", f"Test failed: {e}")
     return back("/keys")

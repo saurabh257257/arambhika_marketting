@@ -17,18 +17,19 @@ import json
 import logging
 import shutil
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 
-from . import config, db, library, video
+from . import config, db, instagram, library, video
 
 log = logging.getLogger("agent.studio")
 MAX_IMAGES = 6          # pictures that take turns in the product card
 HOLD_WAIT_SECONDS = 600  # how long to wait for HeyGen to make the "holding the product" look
 HOLD_POLL_SECONDS = 10
 PLATFORMS = ("youtube", "instagram")
+INSTAGRAM_LATE = timedelta(hours=24)   # an Instagram post later than this is not sent (saved before it was connected)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS video_posts (
@@ -37,7 +38,7 @@ CREATE TABLE IF NOT EXISTS video_posts (
     platform TEXT NOT NULL,          -- youtube | instagram
     post_at TEXT NOT NULL,           -- UTC ISO time
     status TEXT NOT NULL,            -- scheduled | posting | posted | failed | cancelled
-    result TEXT DEFAULT '',          -- YouTube id, or the error
+    result TEXT DEFAULT '',          -- YouTube id, Instagram link, or the error
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_video_posts ON video_posts(status, post_at);
@@ -388,9 +389,14 @@ def _set_post(pid: int, **fields: Any) -> None:
 
 
 async def run_due() -> None:
-    """Every minute: post the YouTube videos whose time has come. Instagram posts wait (not connected yet)."""
+    """Every minute: post the videos whose time has come, YouTube first, then Instagram."""
     if db.get_setting("kill_switch"):
         return
+    await _due_youtube()
+    await _due_instagram()
+
+
+async def _due_youtube() -> None:
     with db.connect() as c:
         due = [dict(r) for r in c.execute("SELECT * FROM video_posts WHERE platform='youtube' AND status='scheduled' "
                                           "AND post_at<=? ORDER BY post_at", (db.iso(),))]
@@ -415,6 +421,52 @@ async def run_due() -> None:
         video.update(v["id"], status="published", youtube_id=yt)
         db.log("video", f"Posted on YouTube as scheduled: https://youtube.com/shorts/{yt}")
         db.notify("info", f"Posted on YouTube: {v['title']}", f"https://youtube.com/shorts/{yt}")
+        mirror_to_instagram(v["id"])
+
+
+def mirror_to_instagram(vid: int) -> bool:
+    """A video that just went on YouTube also goes out as a Reel now. Instagram has no unlisted or private posts,
+    so only when YouTube videos are public. Never a second time for the same video."""
+    if not (db.get_setting("instagram_mirror") and instagram.connected()
+            and db.get_setting("youtube_privacy") == "public"):
+        return False
+    with db.connect() as c:
+        if c.execute("SELECT 1 FROM video_posts WHERE video_id=? AND platform='instagram' AND status!='cancelled'",
+                     (vid,)).fetchone():
+            return False
+        c.execute("INSERT INTO video_posts(video_id,platform,post_at,status,created_at) VALUES(?,?,?,?,?)",
+                  (vid, "instagram", db.iso(), "scheduled", db.iso()))
+    return True
+
+
+async def _due_instagram() -> None:
+    """Posts wait while Instagram is not connected."""
+    if not instagram.connected():
+        return
+    with db.connect() as c:
+        due = [dict(r) for r in c.execute("SELECT * FROM video_posts WHERE platform='instagram' AND "
+                                          "status='scheduled' AND post_at<=? ORDER BY post_at", (db.iso(),))]
+    for p in due:
+        v = video.get(p["video_id"])
+        if not v or v["status"] == "rejected":
+            _set_post(p["id"], status="cancelled", result="Video removed")
+            continue
+        if db.now() - datetime.fromisoformat(p["post_at"]) > INSTAGRAM_LATE:
+            _set_post(p["id"], status="failed", result="Its time passed before it could be posted. Schedule it again.")
+            continue
+        _set_post(p["id"], status="posting")
+        try:
+            link = await video.upload_instagram(v["id"])
+        except Exception as e:
+            why = str(e) or type(e).__name__
+            _set_post(p["id"], status="failed", result=why[:300])
+            db.log("error", f"Instagram post of '{v['title']}' failed: {why}")
+            db.notify("alert", f"Instagram post failed: {v['title']}: {why}", "/videos/schedule#instagram")
+            continue
+        _set_post(p["id"], status="posted", result=link)
+        db.log("video", f"Posted on Instagram: {link}")
+        db.notify("info", f"Posted on Instagram: {v['title']}",
+                  link if link.startswith("https://") else "/videos/schedule#instagram")
 
 
 def restart_cleanup() -> None:
@@ -422,5 +474,6 @@ def restart_cleanup() -> None:
     with db.connect() as c:
         c.execute("UPDATE videos SET status='failed', error='Stopped by a server restart. Press Try again.' "
                   "WHERE status='making' AND COALESCE(source,'')!='slides'")   # picture videos start again
-        c.execute("UPDATE video_posts SET status='failed', result='Server restarted during the upload. Check YouTube "
-                  "before scheduling it again.' WHERE status='posting'")
+        c.execute("UPDATE video_posts SET status='failed', result='Server restarted during the upload. Check ' || "
+                  "CASE platform WHEN 'instagram' THEN 'Instagram' ELSE 'YouTube' END || "
+                  "' before scheduling it again.' WHERE status='posting'")

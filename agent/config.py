@@ -37,6 +37,9 @@ KEYS: list[tuple[str, str, str]] = [
      "console.cloud.google.com > APIs & Services > Credentials > Create credentials > API key, restricted to "
      "Cloud Text-to-Speech API (enable that API first). Not needed: picture videos use free voices (Microsoft edge-tts, then gTTS); with this key Google's voice goes first."),
     ("YOUTUBE_REFRESH_TOKEN", "YouTube refresh token", "From youtube\\token.json after signing in with upload, readonly and force-ssl scopes"),
+    ("INSTAGRAM_ACCESS_TOKEN", "Instagram token",
+     "developers.facebook.com > Arambhika Chat Agent > Use cases > Instagram API > API setup with Unified login > "
+     "2. Generate access tokens. Meta shows it only once."),
 ]
 SECRET_NAMES = {k for k, _, _ in KEYS} | {"SESSION_SECRET", "WA_VERIFY_TOKEN"}
 
