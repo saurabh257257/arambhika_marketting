@@ -12,4 +12,4 @@ jobs:
           python-version: "3.12"
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - run: python -m pytest -q
-      - run: bash -n deploy/install.sh && bash -n deploy/update.sh
+      - run: bash -n deploy/install.sh && bash -n deploy/update.sh && bash -n deploy/extra-domain.sh

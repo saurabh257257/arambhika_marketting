@@ -107,7 +107,8 @@ def _domain_webhook_url() -> str:
 
 async def check_webhook(fix: bool = True) -> str:
     """Make sure WhatsApp sends incoming messages to this server, and fix what is wrong."""
-    url = db.get_setting("public_webhook_url") or _domain_webhook_url()
+    # The install address comes first: the dashboard also opens on other names, and Meta must stay on one address.
+    url = _domain_webhook_url() or db.get_setting("public_webhook_url")
     if not url or not config.is_set("WA_ACCESS_TOKEN"):
         return "unknown (open the dashboard once so the server knows its address)"
     r = await whatsapp.check_and_fix(url, fix)
@@ -1687,9 +1688,8 @@ async def set_login_required(request: Request, on: str = Form(...), password: st
 
 @app.get("/keys", response_class=HTMLResponse)
 async def keys_page(request: Request):
-    base = str(request.base_url).rstrip("/")
     return render(request, "keys.html", keys=[(n, l, h, config.is_set(n)) for n, l, h in config.KEYS],
-                  webhook_url=f"{base.replace('http://', 'https://')}/webhook/whatsapp",
+                  webhook_url=_domain_webhook_url() or public_webhook_url(request),
                   verify_token=config.get("WA_VERIFY_TOKEN"))
 
 
