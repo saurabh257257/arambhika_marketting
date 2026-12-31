@@ -242,7 +242,9 @@ async def timing(request: Request, call_next):
     if took > 2 and not path.startswith(("/webhook/", "/static/")) and request.method == "GET":
         db.log("system", f"Slow page {path}: {took:.1f}s")
     if path.startswith("/static/"):
-        response.headers["Cache-Control"] = "public, max-age=604800"
+        # Never let a browser keep a failed answer, or the page stays unstyled for a week.
+        ok = response.status_code in (200, 206, 304)
+        response.headers["Cache-Control"] = "public, max-age=604800" if ok else "no-store"
     return response
 
 

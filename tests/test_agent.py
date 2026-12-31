@@ -278,3 +278,11 @@ def test_reset_code_dies_after_wrong_tries():
     for _ in range(auth.RESET_MAX_TRIES):
         assert not auth.use_reset_code("12345678" if code != "12345678" else "87654321")
     assert not auth.use_reset_code(code)
+
+
+def test_design_files_failed_answer_is_not_cached():
+    from fastapi.testclient import TestClient
+    from agent import web
+    with TestClient(web.app, base_url="https://testserver") as client:
+        assert "max-age=604800" in client.get("/static/style.css").headers["cache-control"]
+        assert client.get("/static/missing.css").headers["cache-control"] == "no-store"
