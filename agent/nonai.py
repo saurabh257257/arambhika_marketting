@@ -43,12 +43,23 @@ TRACKS = [
     ("8-tabla-groove", "Tabla groove", "Indian fusion: tabla groove and sitar-style tune (108 BPM)"),
     ("9-power-drive", "Power drive", "Energetic dance beat with a big drop (126 BPM)"),
     ("10-funky-bounce", "Funky bounce", "Funky bass, claps and a short brass-style tune (112 BPM)"),
+    # 31 Dec 2026: more variety from video to video
+    ("11-garba-night", "Garba night", "Garba-style claps and dhol with a flute-like tune (116 BPM)"),
+    ("12-trap-bounce", "Trap bounce", "Deep bass, fast hats and a bell tune (140 BPM)"),
+    ("13-retro-arcade", "Retro arcade", "Playful video game tune with a dance beat (128 BPM)"),
+    ("14-street-beat", "Street beat", "Slow heavy hip-hop beat with a sitar-style tune (96 BPM)"),
 ]
-CATCHY = ["6-desi-dhol", "7-pop-hook", "8-tabla-groove", "9-power-drive", "10-funky-bounce", "3-tech-pulse"]
+CATCHY = ["6-desi-dhol", "7-pop-hook", "8-tabla-groove", "9-power-drive", "10-funky-bounce", "3-tech-pulse",
+          "11-garba-night", "12-trap-bounce", "13-retro-arcade", "14-street-beat"]
+# beats a minute of our own tracks, so pictures can change on the beat (his own uploaded music: not known)
+BPM = {"3-tech-pulse": 124, "6-desi-dhol": 102, "7-pop-hook": 120, "8-tabla-groove": 108, "9-power-drive": 126,
+       "10-funky-bounce": 112, "11-garba-night": 116, "12-trap-bounce": 140, "13-retro-arcade": 128,
+       "14-street-beat": 96}
 DEFAULT_TRACK = "7-pop-hook"
 MUSIC_EXT = (".m4a", ".mp3", ".aac", ".wav", ".ogg")
 MUSIC_MAX_BYTES = 15 * 1024 * 1024
 
+SLIDE_EXTRAS = ("hook", "reveal", "close", "sticker", "sec")
 _lock = asyncio.Lock()   # one render at a time
 
 
@@ -106,13 +117,15 @@ def clean_line(text: str) -> str:
 # ---------- create ----------
 
 def create(title: str, description: str, hashtags: str, slides: list[dict], uploads: list[bytes], music: str,
-           per: int, language: str = "en", voice: bool = True, hook: bool = False, target: float = 0) -> int:
+           per: int, language: str = "en", voice: bool = True, hook: bool = False, target: float = 0,
+           style: dict | None = None) -> int:
     """Save the request. slides: [{"kind": "product", "id": ..., "lines": [..]} or {"kind": "upload", "index": n,
     "lines": [..]}] in the order he set; uploads are the files the "upload" slides point to.
     language: the language of the on-screen text and voice-over (lang.LANGS); his English lines are put into it.
     voice: add a spoken voice-over (needs the Google voice key; without it the video is made without voice).
     hook: a fast first 2 seconds (the first text pops at once, quick zoom). target: aim for this many seconds
     with the voice-over (30 s stays the hard limit). Both used by the auto videos.
+    style (auto videos): {"look": a design from looks.py, "flip": text on the other side, "female": female voice}.
     The caller starts make(vid) in the background."""
     from . import studio, ytmeta
     title = " ".join(title.split())[:ytmeta.TITLE_MAX]
@@ -131,6 +144,13 @@ def create(title: str, description: str, hashtags: str, slides: list[dict], uplo
                 item["price"] = " ".join(str(s["price"]).split())[:24]
             if s.get("premium"):
                 item["premium"] = True      # PREMIUM header on this picture
+            for k in ("hook", "reveal", "close"):       # big opening text; price after a countdown; close-up picture
+                if s.get(k):
+                    item[k] = True
+            if str(s.get("sticker") or "").strip():
+                item["sticker"] = " ".join(str(s["sticker"]).split())[:20]
+            if s.get("sec"):
+                item["sec"] = float(s["sec"])           # the least seconds for this picture
             plan.append(item)
             product_ids.append(str(s["id"]).strip())
         elif s.get("kind") == "upload" and isinstance(s.get("index"), int) and 0 <= s["index"] < len(uploads):
@@ -147,7 +167,7 @@ def create(title: str, description: str, hashtags: str, slides: list[dict], uplo
             (today, product_ids[0] if product_ids else "", name[:120], title, "", description.strip()[:4500],
              json.dumps(tags), "making", SOURCE, "", "[]", json.dumps(product_ids), json.dumps(plan), music, str(per),
              "0", lang.valid(language), "1" if voice else "0",
-             json.dumps({"hook": bool(hook), "target": float(target or 0)}), db.iso(), db.iso())).lastrowid
+             json.dumps({"hook": bool(hook), "target": float(target or 0), **(style or {})}), db.iso(), db.iso())).lastrowid
     d = video.images_dir(vid)
     d.mkdir(parents=True, exist_ok=True)
     for p in plan:
@@ -232,7 +252,8 @@ async def make(vid: int) -> None:
                     f = d / f"up{p['index'] + 1}.jpg"
                 if f.exists():
                     slides.append({"path": str(f), "lines": p["lines"], "price": p.get("price") or "",
-                                   "premium": bool(p.get("premium"))})
+                                   "premium": bool(p.get("premium")),
+                                   **{k: p[k] for k in SLIDE_EXTRAS if p.get(k)}})
                     names.append(f.name)
                 else:
                     missing += 1
@@ -267,8 +288,14 @@ async def make(vid: int) -> None:
             job["hook"] = bool(opts.get("hook"))
             if opts.get("target"):
                 job["target"] = float(opts["target"])
+            if opts.get("look"):    # auto videos: a design of their own, and pictures that change on the beat
+                job["look"], job["flip"], job["female"] = opts["look"], bool(opts.get("flip")), bool(opts.get("female"))
+                key = v["music"] or ""
+                if music and not own_track(key):
+                    job["bpm"] = BPM.get(key, 0)
             notes = [f"{missing} picture(s) could not be loaded and were left out."] if missing else []
             notes += await _language_and_voice(vid, v, job, work, code, (v["voice"] or "1") != "0")
+            _cut_on_beat(job)
             (work / "job.json").write_text(json.dumps(job))
             video.ad_path(vid).parent.mkdir(parents=True, exist_ok=True)
             await _run(work)
@@ -288,6 +315,16 @@ async def make(vid: int) -> None:
                 f.unlink(missing_ok=True)
 
 
+def _cut_on_beat(job: dict) -> None:
+    """Lengthen each picture a little so the next one comes in on a beat (only when the track's tempo is known)."""
+    if not job.get("bpm"):
+        return
+    lengths, end = slideshow.lengths_of(job)
+    for sl, ln in zip(job["slides"], slideshow.on_beat(lengths, end, float(job["bpm"]))):
+        sl["length"] = ln
+    job["end"] = end
+
+
 async def _language_and_voice(vid: int, v: Any, job: dict, work: Path, code: str, voice: bool) -> list[str]:
     """Put the lines into the video's language and add the spoken voice-over. Changes job in place.
     Returns notes for the Library card (what was skipped and why). Never raises for the voice: a video without
@@ -295,7 +332,7 @@ async def _language_and_voice(vid: int, v: Any, job: dict, work: Path, code: str
     notes: list[str] = []
     slides = job["slides"]
     per, _ = slideshow.timing(len(slides[:MAX_PICTURES]), job["per"])
-    seconds = [per] * len(slides)
+    seconds = [float(sl.get("sec") or per) for sl in slides]
     if code == "en" and not voice:
         return notes
     try:
@@ -327,22 +364,23 @@ async def _language_and_voice(vid: int, v: Any, job: dict, work: Path, code: str
         return notes
     try:
         clips: list[float | None] = []
+        who = {"female": True} if job.get("female") else {}
         for n, (sl, t) in enumerate(zip(slides, text["slides"])):
             if t["say"]:
                 f = work / f"say{n + 1}.wav"
-                clips.append(await tts.speak(t["say"], code, f))
+                clips.append(await tts.speak(t["say"], code, f, **who))
                 sl["voice"] = str(f)
             else:
                 clips.append(None)
         end_clip = None
         if text.get("cta"):
             f = work / "say_end.wav"
-            end_clip = await tts.speak(text["cta"], code, f)
+            end_clip = await tts.speak(text["cta"], code, f, **who)
             job["voice_end"] = str(f)
         target = float(job.get("target") or 0)
-        lengths, end, tempo = slideshow.fit_lengths(per, clips, end_clip, limit=target or slideshow.SAFE_TOTAL)
+        lengths, end, tempo = slideshow.fit_lengths(seconds, clips, end_clip, limit=target or slideshow.SAFE_TOTAL)
         if target and tempo >= slideshow.MAX_TEMPO:   # the voice does not fit the short target: allow up to 30 s
-            lengths, end, tempo = slideshow.fit_lengths(per, clips, end_clip)
+            lengths, end, tempo = slideshow.fit_lengths(seconds, clips, end_clip)
         for sl, ln in zip(slides, lengths):
             sl["length"] = ln
         job["end"], job["tempo"] = end, tempo

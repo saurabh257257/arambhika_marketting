@@ -119,7 +119,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Videos > Auto Non-AI (autovideo.py): picture Shorts planned and made daily, posted only after his Approve
     "auto_on": True,
     "auto_slots": "09:00, 13:00, 17:00, 19:30",      # suggested YouTube post times, India time
-    "auto_kinds": "showcase, cross, showcase, cross",  # video type per slot: showcase | cross | compare
+    "auto_kinds": "mix, mix, mix, mix",  # type per slot: mix | showcase | cross | compare | guess | spotlight
     "auto_langs": "en, hi, en, rotate",                 # language per slot: en, hi, ... or rotate (next regional)
     "auto_regional": "mr, gu, ta, te, kn, bn, pa",      # the rotate order: Marathi, Gujarati, Tamil, Telugu, ...
     "auto_make_time": "07:00",                          # today's and tomorrow's videos are made from this time

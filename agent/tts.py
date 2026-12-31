@@ -44,6 +44,11 @@ EDGE_VOICES = {
     "bn": ["bn-IN-BashkarNeural"],
     "pa": [],
 }
+# Female voices of the same service: the auto videos take male and female in turn (31 Dec 2026)
+EDGE_FEMALE = {
+    "en": "en-IN-NeerjaNeural", "hi": "hi-IN-SwaraNeural", "mr": "mr-IN-AarohiNeural", "gu": "gu-IN-DhwaniNeural",
+    "ta": "ta-IN-PallaviNeural", "te": "te-IN-ShrutiNeural", "kn": "kn-IN-SapnaNeural", "bn": "bn-IN-TanishaaNeural",
+}
 EDGE_RATE = "+8%"        # a little quicker than normal: ads feel livelier
 
 
@@ -113,15 +118,15 @@ def used_this_month() -> int:
     return int(used.get(datetime.now(config.TZ).strftime("%Y-%m"), 0)) if isinstance(used, dict) else 0
 
 
-async def speak(text: str, code: str, out: Path) -> float:
+async def speak(text: str, code: str, out: Path, female: bool = False) -> float:
     """Write the spoken text as a WAV file. Returns its length in seconds. Tries Google (only with the key),
-    then edge-tts, then gTTS."""
+    then edge-tts, then gTTS. female: the female Microsoft voice first (the male one when it does not answer)."""
     text = " ".join((text or "").split())
     if not text:
         raise ValueError("Nothing to say")
     code = lang.valid(code)
     errors = []
-    tries = ([("Google", _google)] if google_ready() else []) + [("Microsoft", _edge), ("gTTS", _gtts)]
+    tries = ([("Google", _google)] if google_ready() else []) + [("Microsoft", (lambda t, c, o: _edge(t, c, o, True)) if female else _edge), ("gTTS", _gtts)]
     for label, fn in tries:
         try:
             await fn(text, code, out)
@@ -152,9 +157,11 @@ async def _google(text: str, code: str, out: Path) -> None:
     out.write_bytes(base64.b64decode(r.json()["audioContent"]))
 
 
-async def _edge(text: str, code: str, out: Path) -> None:
+async def _edge(text: str, code: str, out: Path, female: bool = False) -> None:
     import edge_tts
-    voices = EDGE_VOICES.get(code) or []
+    voices = list(EDGE_VOICES.get(code) or [])
+    if female and EDGE_FEMALE.get(code):
+        voices.insert(0, EDGE_FEMALE[code])
     if not voices:
         raise RuntimeError(f"no Microsoft voice for {lang.name(code)}")
     mp3 = out.with_suffix(".mp3")
