@@ -1,0 +1,35 @@
+{% extends "base.html" %}{% block title %}Architecture · Arambhika{% endblock %}{% block body %}
+{# Names and accounts only. Never put keys, tokens, IDs or the server's IP address on this page. #}
+{% macro box(name, does, account, cls='') %}
+<div class="a-box {{ cls }}"><b>{{ name }}</b><p>{{ does }}</p><span class="a-acc">{{ account|safe }}</span></div>
+{% endmacro %}
+{% set tbc = '<i>login: to confirm</i>' %}
+<section class="card">
+  <h2>How everything is connected</h2>
+  <p class="muted small">The server in the middle does all the work. The grey line in each box is the account it uses.</p>
+  <div class="arch">
+    <div class="a-col">
+      <h3>What the server uses</h3>
+      {{ box('GitHub', 'Holds the code. The server checks for new code every 5 minutes.', 'Account saurabh257257, repo arambhika_marketting', 'code') }}
+      {{ box('Website', 'www.arambhika.com, made in Zoho Commerce. Gives products and photos.', 'Arambhika Zoho, ' ~ tbc, 'site') }}
+      {{ box('Claude API', 'Writes WhatsApp replies and video scripts.', 'Claude Console, ' ~ tbc, 'ai') }}
+      {{ box('HeyGen', 'Makes the talking presenter videos.', 'HeyGen, ' ~ tbc, 'ai') }}
+    </div>
+    <div class="a-arrow" aria-hidden="true"></div>
+    <div class="a-col a-mid">
+      <div class="a-box hub"><b>Server + dashboard</b>
+        <p><a href="https://ads.arambhika.com">ads.arambhika.com</a></p>
+        <p>Runs the agent, makes picture videos, keeps chats and the schedule.</p>
+        <span class="a-acc">DigitalOcean project Arambhika, droplet arambhika-marketing, {{ tbc|safe }}</span></div>
+    </div>
+    <div class="a-arrow" aria-hidden="true"></div>
+    <div class="a-col">
+      <h3>Where customers see it</h3>
+      {{ box('WhatsApp ⇄', 'Number ending 5821. Messages come in, replies go out.', 'Meta portfolio Arambhika Enablers, app Arambhika Chat Agent', 'wa') }}
+      {{ box('YouTube ⇄', '@Arambhika-Noida. Shorts go out, views and comments come back.', 'Google account info@arambhika.com', 'yt') }}
+      {{ box('Instagram', '@arambhika.official. The same videos go out as Reels.', 'Meta app Arambhika Chat Agent', 'ig') }}
+    </div>
+  </div>
+  <p class="a-side"><b>Zoho CRM and Zoho Books</b> are linked straight to the same WhatsApp number (new leads, invoice messages). They do not go through this server.</p>
+</section>
+{% endblock %}
