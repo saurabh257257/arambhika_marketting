@@ -27,6 +27,7 @@ def _setup(n_copies: int = 1):
     db.set_setting("password_hash", auth.hash_secret("abcdefghij"))
     db.set_setting("auto_clean_21dec", True)     # the one-time clean has its own test
     db.set_setting("auto_cellfmt_fix", True)
+    db.set_setting("auto_variety_31dec", True)
     with db.connect() as c:
         for k in range(n_copies):
             for i, (cat, name, sku) in enumerate(CATS):
@@ -83,9 +84,8 @@ def test_every_kind_is_under_30_seconds_with_site_prices_and_no_codes():
         for seed in range(6):
             p = autovideo.plan_one(kind, db.now(), random.Random(seed), used=set())
             assert p, kind
-            n = len(p["slides"])
-            assert n * p["per"] + 2 <= 28 and p["per"] in nonai.PER_CHOICES
-            assert 2 <= len(p["product_ids"]) <= 4 and len(set(p["product_ids"])) == len(p["product_ids"])
+            assert autovideo.total_seconds(p["slides"], p["per"]) <= 28 and p["per"] in nonai.PER_CHOICES
+            assert (1 if p["kind"] == "spotlight" else 2) <= len(p["product_ids"]) <= 4 and len(set(p["product_ids"])) == len(p["product_ids"])
             text = json.dumps(p["slides"], ensure_ascii=False) + p["title"] + p["description"] + " ".join(p["tags"])
             assert _no_codes(text), text
             assert not any(i.startswith("np") for i in p["product_ids"])     # no price on the site: never used
@@ -127,7 +127,9 @@ def test_plan_keeps_five_ahead_on_slots_with_kinds_and_no_repeats():
     assert all((t.hour, t.minute) in autovideo.slots() for t in times) and times == sorted(times)
     for r, t in zip(rows, times):
         want = autovideo.kinds()[autovideo.slots().index((t.hour, t.minute))]
-        assert r["kind"] == want or r["kind"] == "showcase"
+        assert want == autovideo.MIX and r["kind"] in autovideo.KINDS
+    kinds = [r["kind"] for r in rows]
+    assert all(a != b for a, b in zip(kinds, kinds[1:]))      # another type every time
     ids = [i for r in rows for i in json.loads(r["product_ids"])]
     assert len(ids) == len(set(ids))      # no product twice within the cooldown
     assert len({r["title"] for r in rows}) >= len(rows) - 1
@@ -414,10 +416,9 @@ def test_openings_rotate_and_videos_aim_for_20_seconds():
         autovideo.skip(_planned_id())
     with db.connect() as c:
         rows = [dict(r) for r in c.execute("SELECT * FROM auto_plan ORDER BY id")]
-    assert {r["opening"] for r in rows} >= {"product", "question"}          # varied, so they can be compared
+    assert len({r["opening"] for r in rows}) >= 3          # varied, so they can be compared
     for r in rows:
-        n = len(json.loads(r["slides"]))
-        assert n * r["per"] + 2 <= 20 or r["per"] == min(nonai.PER_CHOICES)
+        assert autovideo.total_seconds(json.loads(r["slides"]), r["per"]) <= 20 or r["per"] == min(nonai.PER_CHOICES)
         first = json.loads(r["slides"])[0]
         assert bool(first.get("price")) == (r["opening"] == "product")
     db.set_setting("auto_opening_pref", "benefit")
@@ -590,3 +591,95 @@ def test_cell_format_follows_the_product_name():
                          "description": "Nickel Strip Pure 2P(32650) 36.5x0.15 mm Fuse Type CD 22.5 Type: H-type strip (2P) "
                                         "Cell format: 32650 Width: 36.5 mm Thickness: 0.15 mm Rs 4600 per KG."})
     assert ("Cell format", "21700") in f["specs"] and "32650" not in autovideo.spec_line(f)
+
+
+def test_neighbouring_videos_differ_in_products_design_type_and_title():
+    from agent import hooks, looks
+    _setup(n_copies=3)
+    rows, last = [], ""
+    for i, at in enumerate(autovideo._slot_times(db.now(), 24)):
+        p = autovideo.plan_one("mix", at, random.Random(i), used=set(), last_music=last)
+        autovideo._insert(p)
+        rows.append(p)
+        last = p["music"]
+    with db.connect() as c:
+        fam = {r["id"]: hooks.family(r["category"]) for r in c.execute("SELECT id, category FROM products")}
+    fams = [{fam[i] for i in p["product_ids"]} for p in rows]
+    for a, b in zip(range(24), range(1, 24)):
+        assert not fams[a] & fams[b], (fams[a], fams[b])            # no part family twice in a row
+        for key in ("look", "kind", "music", "title"):
+            assert rows[a][key] != rows[b][key]
+        assert not rows[a]["hook"] or rows[a]["hook"] != rows[b]["hook"]
+    assert {p["look"] for p in rows} == set(looks.KEYS) and {p["kind"] for p in rows} == set(autovideo.KINDS)
+    assert {p["style"]["female"] for p in rows} == {True, False}
+    for p in rows:
+        assert len(p["hook"]) <= 38 and p["title"].count("{") == 0
+        cross = p["kind"] == "cross"
+        sizes = {f for s in p["slides"] if s.get("price") for f in autovideo.CELL_FORMATS if f in s["lines"][0]}
+        assert not cross or len(sizes) <= 1                         # parts for one cell size go together
+
+
+def test_guess_the_price_hides_the_price_until_the_countdown_ends(tmp_path):
+    from PIL import Image
+    from agent import slideshow
+    _setup()
+    p = autovideo.plan_one("guess", db.now(), random.Random(2), used=set())
+    asks = [s for s in p["slides"] if s.get("reveal")]
+    assert len(asks) == 2 and all(s["price"].startswith("₹") and s["sec"] >= 5 for s in asks)
+    assert "₹" not in p["title"] and "guess" in p["description"].lower()
+    pieces, _, _ = slideshow.slide_layout(asks[0]["lines"], price=asks[0]["price"], reveal=True)
+    price = [x for x in pieces if x.end is None and x.start >= slideshow.REVEAL_AT]
+    counts = [x for x in pieces if x.end is not None]
+    assert len(price) == 1 and len(counts) == 4 and max(x.end for x in counts) <= price[0].start + 0.01
+
+
+def test_every_look_draws_and_text_does_not_hide_the_price(tmp_path):
+    from PIL import Image
+    from agent import looks, slideshow
+    pic = tmp_path / "p.jpg"
+    Image.new("RGB", (800, 1000), (200, 120, 40)).save(pic)
+    seen = set()
+    for key in looks.KEYS:
+        for flip in (False, True):
+            job = {"slides": [{"path": str(pic), "lines": ["Did you know this?", "Kapton Tape", ""], "hook": True,
+                               "sticker": "DID YOU KNOW?", "close": True, "sec": 3},
+                              {"path": str(pic), "lines": ["Kapton Tape - 25mmX33mtr roll", "Size 25 mm x 33 m",
+                                                           "Polyimide film tape"], "price": "₹183.28 / pc", "premium": True}],
+                   "per": 4, "look": key, "flip": flip, "hook": True, "bpm": 120}
+            seen.add(slideshow.still(job, 5.0).resize((27, 48)).tobytes())
+            pieces, _, _ = slideshow.slide_layout(job["slides"][1]["lines"], "en", "₹183.28 / pc", True, looks.get(key),
+                                                  None, above=looks.get(key).above != flip)
+            boxes = sorted((x.y, x.y + x.image.height) for x in pieces)
+            assert all(a[1] <= b[0] + 40 for a, b in zip(boxes, boxes[1:])) and boxes[-1][1] <= slideshow.MID_H
+    assert len(seen) == 2 * len(looks.KEYS)
+
+
+def test_pictures_change_on_the_beat_and_stay_under_30():
+    from agent import slideshow
+    got = slideshow.on_beat([3.1, 4.4, 5.0], 2.0, 120)
+    assert got == [3.5, 4.5, 5.0]
+    assert slideshow.on_beat([9.1, 9.1, 9.1], 2.0, 120) == [9.1, 9.1, 9.1]       # would pass the limit: left alone
+    lengths, end, _ = slideshow.fit_lengths([3, 5, 5, 3], [2.0, 6.0, None, 1.0], 2.0)
+    assert lengths[0] == 3 and lengths[1] > 6 and sum(lengths) + end <= 30
+
+
+def test_new_style_replans_waiting_videos_once_and_keeps_posted(monkeypatch):
+    _setup(n_copies=3)
+    db.set_setting("auto_variety_31dec", False)
+    db.set_setting("auto_kinds", "showcase, cross, showcase, cross")
+    monkeypatch.setattr(autovideo, "_spawn", lambda pid, vid: None)
+    autovideo.top_up()
+    done, old = _planned_id(), None
+    v = autovideo.start(done)
+    _make_ready(v)
+    video.update(v, status="published", youtube_id="yt")
+    with db.connect() as c:
+        c.execute("UPDATE auto_plan SET status='made' WHERE id=?", (done,))
+    old = _planned_id()
+    asyncio.run(autovideo.tick())
+    assert autovideo.kinds() == ["mix"] * 4
+    assert autovideo._row(done)["status"] == "made" and video.get(v)["status"] == "published"
+    assert autovideo._row(old)["status"] == "skipped"
+    new = _planned_id()
+    asyncio.run(autovideo.tick())
+    assert autovideo._row(new)["status"] != "skipped"

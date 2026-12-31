@@ -22,6 +22,9 @@ written by us; a product without a price is never used. A product whose name or 
 (setting auto_premium_words) gets a PREMIUM header. Never over 30 seconds, a product is not used again for
 auto_cooldown_days, product mix, order, music, moves and titles change every time. "Buy together" videos never
 say how many parts (a pack uses many more parts than one video can show).
+Variety (31 Dec 2026, Saurabh: "add variation so they don't look the same, add a catchy element"): each video gets
+its own design (looks.py), opening hook and title (hooks.py), music and voice; products of the same family never come
+in two videos in a row; the type changes from slot to slot ("mix"); two new types, guess the price and close-up.
 """
 from __future__ import annotations
 
@@ -33,7 +36,7 @@ import re
 from datetime import datetime, time as dtime, timedelta, timezone
 from typing import Any
 
-from . import adstyle, config, db, lang, library, nonai, slideshow, studio, video, ytmeta
+from . import adstyle, config, db, hooks, lang, library, looks, nonai, slideshow, studio, video, ytmeta
 
 log = logging.getLogger("agent.autovideo")
 
@@ -41,11 +44,16 @@ KINDS = {
     "showcase": "Product details",
     "cross": "Buy together",
     "compare": "Compare sizes",
+    "guess": "Guess the price",
+    "spotlight": "One product close-up",
 }
+MIX = "mix"              # slot setting: a different type every time
 KIND_HELP = {
     "showcase": "3 or 4 different products, each with its picture, name, technical details and price",
     "cross": "Parts from different categories that go into one battery pack (cross-sell), with their prices",
     "compare": "2 to 4 sizes of the same kind of product side by side, with their prices",
+    "guess": "2 products, a 3-2-1 countdown, then the website price; asks people to comment their guess",
+    "spotlight": "One product: a fact or a warning, its details and price, and what it is used for",
 }
 PLAN_AHEAD = 5           # the tab always shows at least the next 5 planned videos
 MAX_SECONDS_USED = 28    # slides + 2 s end card, safely under the 30 second rule
@@ -54,7 +62,7 @@ _bg: set[asyncio.Task] = set()
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS auto_plan (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,              -- showcase | cross | compare
+    kind TEXT NOT NULL,              -- showcase | cross | compare | guess | spotlight
     product_ids TEXT NOT NULL,       -- JSON list, in the order shown
     slides TEXT NOT NULL,            -- JSON: nonai slide plan (product id, picture number, 3 lines)
     per INTEGER NOT NULL,
@@ -83,6 +91,9 @@ def init() -> None:
             c.execute("ALTER TABLE auto_plan ADD COLUMN hold TEXT DEFAULT ''")
         if "opening" not in cols:   # 21 Dec 2026: how the first 2 seconds start (compared in the results report)
             c.execute("ALTER TABLE auto_plan ADD COLUMN opening TEXT DEFAULT ''")
+        for col in ("look", "style", "hook", "title_tpl"):   # 31 Dec 2026: design, its options, opening line, title used
+            if col not in cols:
+                c.execute(f"ALTER TABLE auto_plan ADD COLUMN {col} TEXT DEFAULT ''")
         if not db.get_setting("auto_v3_done"):   # plans made before prices and the premium header: plan again
             c.execute("UPDATE auto_plan SET status='skipped', note='Planned again with prices' WHERE status='planned'")
     if not db.get_setting("auto_v3_done"):
@@ -106,8 +117,9 @@ def slots() -> list[tuple[int, int]]:
 
 def kinds() -> list[str]:
     """Video type for each slot of the day (cycled when shorter than the slot list)."""
-    out = [k.strip().lower() for k in str(db.get_setting("auto_kinds") or "").split(",") if k.strip().lower() in KINDS]
-    return out or ["showcase", "cross", "showcase", "cross"]
+    out = [k.strip().lower() for k in str(db.get_setting("auto_kinds") or "").split(",") if k.strip().lower() in KINDS
+           or k.strip().lower() == MIX]
+    return out or [MIX]
 
 
 def lang_slots() -> list[str]:
@@ -158,8 +170,8 @@ def save_settings(on: bool, slot_text: str, kind_list: list[str], make_time: str
         raise ValueError("8 videos a day at most")
     if not _clock(make_time):
         raise ValueError("Make time must look like 07:00")
-    ks = [k for k in kind_list if k in KINDS][:len(parsed)]
-    ks += ["showcase"] * (len(parsed) - len(ks))
+    ks = [k for k in kind_list if k in KINDS or k == MIX][:len(parsed)]
+    ks += [MIX] * (len(parsed) - len(ks))
     keys = ("auto_slots", "auto_kinds", "auto_langs", "auto_regional")
     old = tuple(str(db.get_setting(k)) for k in keys)
     if lang_list is not None:
@@ -261,7 +273,7 @@ def sentence_line(sentences: list[str]) -> str:
         if len(s) <= 58:
             return s
         clause = s.split(", ")[0].strip()
-        if 25 <= len(clause) <= 58:
+        if 25 <= len(clause) <= 58 and not re.search(r"\bis an? [\w-]+$", clause):   # not "... is a flexible"
             return clause
     return ""
 
@@ -312,7 +324,8 @@ def facts(p: dict) -> dict:
         pics = 1
     premium = is_premium(p)
     return {"id": p["id"], "name": name, "short": clip(without_premium(name) if premium else name, 46),
-            "category": p.get("category") or "",
+            "category": p.get("category") or "", "family": hooks.family(p.get("category") or ""),
+            "noun": hooks.noun(without_premium(name)),
             "label": label(p.get("category") or ""), "group": group_of(p.get("category") or ""),
             "specs": specs, "sizes": sizes, "format": fmt, "use": use,
             "sentence": sentence_line(sentences), "price": price_text(p), "premium": premium,
@@ -415,7 +428,8 @@ def recent_ids(days: int | None = None) -> set[str]:
         for r in c.execute("SELECT product_ids FROM auto_plan WHERE status!='skipped' AND (slot_at>=? OR "
                            "status='planned')", (since,)):
             used.update(json.loads(r["product_ids"] or "[]"))
-        for r in c.execute("SELECT product_ids FROM videos WHERE source=? AND created_at>=?", (nonai.SOURCE, since)):
+        for r in c.execute("SELECT product_ids FROM videos WHERE source=? AND created_at>=? AND "
+                           "status!='rejected'", (nonai.SOURCE, since)):
             try:
                 used.update(json.loads(r["product_ids"] or "[]"))
             except ValueError:
@@ -429,56 +443,70 @@ def _fresh(pool: list[dict], used: set[str]) -> list[dict]:
     return fresh if len(fresh) >= 8 else pool
 
 
-def pick(kind: str, rng: random.Random, used: set[str]) -> list[dict]:
+def neighbours(at: datetime, skip_id: int = 0) -> tuple[set[str], list[set[str]]]:
+    """Product families in the videos right before and after this post time, and in the last 10 videos before it
+    (newest first)."""
+    when = db.iso(at.astimezone(timezone.utc))
+    with db.connect() as c:
+        before = c.execute("SELECT product_ids FROM auto_plan WHERE status NOT IN ('skipped','failed') AND slot_at<? "
+                           "AND id!=? ORDER BY slot_at DESC LIMIT 10", (when, skip_id)).fetchall()
+        after = c.execute("SELECT product_ids FROM auto_plan WHERE status NOT IN ('skipped','failed') AND slot_at>? "
+                          "AND id!=? ORDER BY slot_at LIMIT 1", (when, skip_id)).fetchall()
+        cats = {r["id"]: hooks.family(r["category"] or "") for r in c.execute("SELECT id, category FROM products")}
+    fams = [{cats[i] for i in json.loads(r["product_ids"] or "[]") if i in cats} for r in [*before, *after]]
+    old = fams[:len(before)]
+    return (old[0] if old else set()) | (fams[-1] if after else set()), old
+
+
+def pick(kind: str, rng: random.Random, used: set[str], near: set[str] = frozenset(),
+         old: list[set[str]] | None = None) -> list[dict]:
+    """Products for one video. Families in near (the videos next to it) are left out as long as enough others are
+    there, and families not seen for longest come first, so no part shows up again and again."""
     pool = _products()
     if not pool:
         return []
     fresh = _fresh(pool, used)
+    by_family: dict[str, list[dict]] = {}
+    for p in fresh:
+        by_family.setdefault(hooks.family(p.get("category") or ""), []).append(p)
+    tired = {f: sum(10 - i for i, fams in enumerate(old or []) if f in fams) + rng.random() * 6 for f in by_family}
+    order = sorted(by_family, key=lambda f: (f in near, tired[f]))      # best first
+    rested = [f for f in order if f not in near]
     if kind == "cross":
-        by_group: dict[str, list[dict]] = {}
-        for p in fresh:
-            g = group_of(p.get("category") or "")
-            if g:
-                by_group.setdefault(g, []).append(p)
-        order = [g for g, _, _ in GROUPS if by_group.get(g)]
-        if len(order) >= 3:
-            chosen_groups = sorted(rng.sample(order, min(len(order), rng.choice((3, 4)))),
-                                   key=[g for g, _, _ in GROUPS].index)
+        group = {g: [f for f in order if group_of(by_family[f][0].get("category") or "") == g] for g, _, _ in GROUPS}
+        ready = [g for g, fs in group.items() if fs]
+        ready.sort(key=lambda g: order.index(group[g][0]))
+        want = max(3, min(rng.choice((3, 4)), sum(1 for g in ready if group[g][0] not in near)))
+        if len(ready) >= 3:
             out, fmt = [], ""
-            for g in chosen_groups:
-                options = by_group[g]
+            for g in [g for g, _, _ in GROUPS if g in ready[:want]]:
+                options = by_family[group[g][0]]
                 if fmt:   # parts for the same cell size go together
-                    same = [p for p in options if fmt in (p.get("name") or "")]
-                    options = same or options
+                    sized = lambda ps: [p for p in ps if fmt in (p.get("name") or "")]
+                    same_family = [p for p in pool if hooks.family(p.get("category") or "") == group[g][0]]
+                    options = (sized(options) or sized(same_family)     # better one used lately than a wrong size
+                               or [p for p in options if not any(x in p["name"] for x in CELL_FORMATS)] or options)
                 p = rng.choice(options)
                 fmt = fmt or next((f for f in CELL_FORMATS if f in (p.get("name") or "")), "")
                 out.append(p)
             return out
         kind = "showcase"
     if kind == "compare":
-        by_cat: dict[str, list[dict]] = {}
-        for p in fresh:
-            by_cat.setdefault(p.get("category") or "", []).append(p)
-        cats = [c for c, ps in by_cat.items() if c and len(ps) >= 2]
-        if cats:
-            c = rng.choice(cats)
-            return rng.sample(by_cat[c], min(len(by_cat[c]), rng.choice((3, 4))))
+        for f in order:
+            by_cat: dict[str, list[dict]] = {}
+            for p in by_family[f]:
+                by_cat.setdefault((p.get("category") or "", hooks.noun(nice_name(p.get("name") or ""))), []).append(p)
+            sizes = [ps for ps in by_cat.values() if len(ps) >= 2]
+            if sizes:
+                ps = rng.choice(sizes)
+                return rng.sample(ps, min(len(ps), rng.choice((2, 3, 4))))
         kind = "showcase"
-    # showcase: different products, at most one per category so the mix stays varied
-    rng.shuffle(fresh)
-    out, cats = [], set()
-    want = rng.choice((3, 4, 4))
-    for p in fresh:
-        if p.get("category") not in cats:
-            out.append(p)
-            cats.add(p.get("category"))
-        if len(out) == want:
-            break
-    for p in fresh:   # very small catalogue: fill up with any
-        if len(out) >= want:
-            break
-        if p not in out:
-            out.append(p)
+    want = {"spotlight": 1, "guess": 2}.get(kind) or rng.choice((3, 3, 4))
+    names = rested if len(rested) >= want else order
+    out = [rng.choice(by_family[f]) for f in names[:want]]
+    left = [p for p in fresh if p not in out]
+    while len(out) < min(want, 2 if kind == "guess" else 3) and left:   # very small catalogue: fill up with any
+        out.append(left.pop(rng.randrange(len(left))))
     return out
 
 
@@ -494,63 +522,73 @@ def per_for(n_slides: int) -> int:
     return min(nonai.PER_CHOICES)
 
 
-OPENINGS = {   # the first 2 seconds; rotated so the results report can compare them
-    "product": "Straight to the first product (its name and price)",
-    "question": "A short question to the buyer",
-    "benefit": "One big benefit line",
-}
-OPENINGS_FOR = {"showcase": ("product", "question", "benefit"), "cross": ("question", "benefit", "product"),
-                "compare": ("question", "product")}
-QUESTIONS = {"showcase": ["Building a battery pack?", "Parts with size and price", "Straight from Arambhika"],
-             "cross": ["Building a battery pack?", "Complete battery pack parts", "All from one supplier"],
-             "compare": ["Which {label} do you need?", "Sizes side by side", "{use}"]}
-BENEFITS = {"showcase": ["Battery parts with price", "Size · Specs · Price", "Order on WhatsApp"],
-            "cross": ["Build your pack with these", "Parts that go together", "Order them together"],
-            "compare": ["Pick the right {label}", "Sizes side by side", "{use}"]}
+OPENINGS, OPENINGS_FOR = hooks.OPENINGS, hooks.OPENINGS_FOR
+HOOK_SECONDS = 3
+REVEAL_SECONDS = 5       # guess the price: question, 3-2-1, then the price long enough to read
 
 
-def build_slides(kind: str, fs: list[dict], rng: random.Random, opening: str = "") -> list[dict]:
-    """The slide plan for nonai.create: one picture per product with its name, technical details and price.
-    opening (the first 2 seconds): "product" starts on the first product, "question" / "benefit" start with a
-    short card on the first product's picture. "Buy together" also ends on a closing picture.
+def total_seconds(slides: list[dict], per: int) -> int:
+    return int(sum(float(s.get("sec") or per) for s in slides) + slideshow.END_SECONDS)
+
+
+def build_slides(kind: str, fs: list[dict], rng: random.Random, opening: str = "",
+                 seen: set[str] | None = None) -> list[dict]:
+    """The slide plan for nonai.create: the hook (first 2 to 3 seconds, hooks.py), then one picture per product with
+    its name, technical details and price. "product" has no hook picture and starts on the first product.
+    seen: opening lines used lately, not used again while there are others.
     Nothing says how many parts there are (a battery pack uses many more than one video shows)."""
     opening = opening if opening in OPENINGS_FOR.get(kind, ()) else OPENINGS_FOR.get(kind, ("product",))[0]
-    vals = {"label": fs[0]["label"], "use": fs[0]["use"]}
     out: list[dict] = []
-    if opening in ("question", "benefit"):
-        lines = [x.format(**vals) for x in (QUESTIONS if opening == "question" else BENEFITS)[kind]]
-        if kind == "cross" and opening == "benefit" and rng.random() < 0.5:
-            lines[1] = clip(", ".join(dict.fromkeys(f["label"] for f in fs)), 58)
-        out.append({"kind": "product", "id": fs[0]["id"], "pic": 0, "lines": lines})
+    if opening != "product":
+        rows = hooks.choices(opening, kind, fs[0]) or hooks.choices("question", kind, fs[0])
+        new = [x for x in rows if x[0] not in (seen or set())] or rows
+        first, second = rng.choice(new)
+        out.append({"kind": "product", "id": fs[0]["id"], "pic": 0, "lines": [first, clip(second, 58), ""],
+                    "hook": True, "close": True, "sticker": hooks.STICKERS.get(opening, ""), "sec": HOOK_SECONDS})
+    if kind == "guess":
+        for f in fs:
+            s = product_slide(f)
+            s["lines"][2] = ""
+            out.append({**s, "reveal": True, "sec": REVEAL_SECONDS})
+        out.append({"kind": "product", "id": fs[-1]["id"], "pic": 0, "lines": list(rng.choice(hooks.GUESS_CLOSE)),
+                    "close": True, "sec": HOOK_SECONDS})
+        return out
+    if kind == "spotlight":
+        f = fs[0]
+        main = product_slide(f, 1 if f["pics"] > 1 else 0)
+        out.append({**main, "sec": 5})
+        about = [x for x in dict.fromkeys((f["use"], f["sentence"], *[f"{k} {v}" for k, v in f["specs"][2:4]]))
+                 if x and x not in main["lines"]]
+        out.append({"kind": "product", "id": f["id"], "pic": 2 if f["pics"] > 2 else 0,
+                    "lines": ["Where is it used?", f["use"], next((x for x in about if x != f["use"]), "")],
+                    "close": True, "sec": 4})
+        out.append({"kind": "product", "id": f["id"], "pic": 0,
+                    "lines": ["Need another size?" if f["sizes"] else "Want to know more?", "Ask on WhatsApp", ""], "close": True, "sec": HOOK_SECONDS})
+        return out
     pic = (lambda f: 1 if f["pics"] > 1 else 0) if kind == "cross" and out else (lambda f: 0)
     out += [product_slide(f, pic(f)) for f in fs]
+    if opening == "wait":
+        out[-1]["sticker"] = "LAST ONE"
     if kind == "cross":
-        out.append({"kind": "product", "id": fs[-1]["id"], "pic": 0,
-                    "lines": ["And many more parts", "Ask on WhatsApp", "Send us your parts list"]})
+        out.append({"kind": "product", "id": fs[-1]["id"], "pic": 0, "lines": list(rng.choice(hooks.CROSS_CLOSE)),
+                    "close": True})
     return out
 
 
 # ---------- titles, description, hashtags ----------
 
-TITLES = {
-    "showcase": ["Battery pack parts with specs and price", "{first} and more battery parts with price",
-                 "Battery parts, size, specs and price: {first}", "Today's battery pack parts: {first} and more",
-                 "Parts every battery pack maker needs", "Battery pack parts from Noida: {first} and more",
-                 "Know your battery parts: {first} and more", "Specs and price: lithium battery parts"],
-    "cross": ["Building a battery pack? Buy these together", "{a} + {b}: parts that go together",
-              "Complete battery pack parts, one order", "Battery pack kit idea: {a}, {b} and more",
-              "What goes with {a}? Build your pack with these", "Build your pack with these parts"],
-    "compare": ["{label}: which size do you need?", "{n} {label} options compared", "Choose the right {label}",
-                "{label} size guide: {n} options", "Which {label} fits your pack?"],
-}
 INTRO = {
     "showcase": "Battery pack parts with their size, specs and price.",
     "cross": "Parts that go into the same battery pack, and many more on our website. Order them together from one supplier.",
     "compare": "Different options side by side with their prices, so you pick the right one.",
+    "guess": "Can you guess the price before the countdown ends? Tell us your guess in the comments.",
+    "spotlight": "One battery pack part up close: its size, what it is used for and its price.",
 }
 KIND_TAGS = {"showcase": ["BatteryParts", "BatteryPackParts", "Specs"],
              "cross": ["BatteryPackKit", "BuyTogether", "BatteryPackAssembly", "DIYBattery"],
-             "compare": ["SizeGuide", "Comparison", "WhichOne"]}
+             "compare": ["SizeGuide", "Comparison", "WhichOne"],
+             "guess": ["GuessThePrice", "PriceChallenge", "Quiz"],
+             "spotlight": ["DidYouKnow", "BatteryTips", "HowItsUsed"]}
 
 
 def _recent_titles() -> set[str]:
@@ -558,20 +596,36 @@ def _recent_titles() -> set[str]:
         return {r["title"].lower() for r in c.execute("SELECT title FROM auto_plan ORDER BY id DESC LIMIT 40")}
 
 
-def write_details(kind: str, fs: list[dict], rng: random.Random) -> tuple[str, str, list[str]]:
-    short = lambda f, n=34: clip(f["name"], n)
-    vals = {"n": len(fs), "first": short(fs[0], 30), "more": len(fs) - 1, "a": fs[0]["label"],
-            "b": (fs[1] if len(fs) > 1 else fs[0])["label"], "label": fs[0]["label"]}
-    seen = _recent_titles()
-    options = TITLES[kind][:]
+def _recent(column: str, limit: int = 20) -> list[str]:
+    """What the last videos used in this column, newest first (skipped plans do not count)."""
+    with db.connect() as c:
+        return [r[0] for r in c.execute(f"SELECT {column} FROM auto_plan WHERE status!='skipped' AND {column}!='' "
+                                        "ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def write_title(kind: str, fs: list[dict], rng: random.Random, opening: str = "", hook: str = "") -> tuple[str, str]:
+    """(title, the pattern it was made from). Half the time from the opening (did you know, guess the price...),
+    else from the video type; patterns used lately wait their turn."""
+    second = next((f["noun"] for f in fs if f["noun"] != fs[0]["noun"]), fs[0]["label"])
+    vals = {"noun": fs[0]["noun"], "b": second, "last": fs[-1]["noun"], "fact": hook, "warn": hook}
+    seen, late = _recent_titles(), _recent("title_tpl", 24)
+    special = hooks.TITLES_BY_OPENING.get(opening, []) if hook or opening not in ("fact", "warning") else []
+    options = special + [t for t in hooks.TITLES[kind] if t not in special]
+    if kind != "compare" and len({f["noun"] for f in fs}) == 1:     # nothing to put beside it
+        options = [t for t in options if "{b}" not in t and "{last}" not in t] or options
     rng.shuffle(options)
-    title = ""
+    last = {t: late.index(t) for t in options if t in late}
+    options.sort(key=lambda t: (t in last, -last.get(t, 0), t not in special))
     for t in options:
-        cand = ytmeta.final_title(t.format(**vals)[:88])
-        if cand.lower() not in seen:
-            title = cand
-            break
-    title = title or ytmeta.final_title(options[0].format(**vals)[:80] + f" ({datetime.now(config.TZ):%d %b})")
+        title = ytmeta.final_title(t.format(**vals)[:88])
+        if title.lower() not in seen:
+            return title, t
+    t = options[0]
+    return ytmeta.final_title(t.format(**vals)[:80] + f" ({datetime.now(config.TZ):%d %b})"), t
+
+
+def write_details(kind: str, fs: list[dict]) -> tuple[str, list[str]]:
+    """The YouTube description and hashtags."""
     phone, site = ytmeta._contact()
     lines = [INTRO[kind], ""]
     for f in fs:
@@ -583,7 +637,7 @@ def write_details(kind: str, fs: list[dict], rng: random.Random) -> tuple[str, s
     words = ["Arambhika", *[f["label"] for f in fs], *[f["format"] for f in fs if f["format"]],
              *[s for f in fs for s in f["sizes"][:1] if re.fullmatch(r"\d+AWG", s, re.I)], *KIND_TAGS[kind], *ytmeta.BASE_TAGS[2:],
              *ytmeta.TOPUP]
-    return title, description, ytmeta.clean_tags(words)
+    return description, ytmeta.clean_tags(words)
 
 
 # ---------- the plan ----------
@@ -640,24 +694,46 @@ def _preferred(setting: str, options: list[str], rng: random.Random) -> str:
     return pref if pref in options and rng.random() < 0.6 else ""
 
 
+def _turn(column: str, options: list[str], rng: random.Random, gap: int) -> str:
+    """The option used least lately, and never one of the last gap videos' (as long as others are left)."""
+    late = _recent(column, 20)
+    free = [o for o in options if o not in late[:gap]] or options
+    low = min(late.count(o) for o in free)
+    return rng.choice([o for o in free if late.count(o) == low])
+
+
+def _kind(rng: random.Random) -> str:
+    """The type for a "change every time" slot: never the type of the last 2 videos."""
+    return _turn("kind", list(KINDS), rng, 2)
+
+
+def _style(rng: random.Random, at: datetime) -> dict:
+    """The design of one video: look, side of the text, voice."""
+    local, ss = at.astimezone(config.TZ), slots()
+    n = local.date().toordinal() + (ss.index((local.hour, local.minute)) if (local.hour, local.minute) in ss else 0)
+    return {"look": _turn("look", looks.KEYS, rng, 3), "flip": rng.random() < 0.4, "female": bool(n % 2)}
+
+
 def _music(rng: random.Random, avoid: str) -> str:
     """Only the catchy, beat-driven tracks (21 Dec 2026), never the same one twice in a row, the least used first."""
     pool = [k for k in nonai.CATCHY if nonai.track_path(k)] or [k for k, _, _ in nonai.TRACKS]
     keys = [k for k in pool if k != avoid] or pool
-    return _preferred("auto_music_pref", keys, rng) or _least_used("music", keys, rng)
+    return _preferred("auto_music_pref", keys, rng) or _turn("music", keys, rng, 3)
 
 
 def _opening(kind: str, rng: random.Random) -> str:
     options = list(OPENINGS_FOR.get(kind, ("product",)))
-    return _preferred("auto_opening_pref", options, rng) or _least_used("opening", options, rng)
+    return _preferred("auto_opening_pref", options, rng) or _turn("opening", options, rng, 1)
 
 
 def plan_one(kind: str, at: datetime, rng: random.Random | None = None, used: set[str] | None = None,
-             last_music: str = "", language: str = "") -> dict | None:
+             last_music: str = "", language: str = "", plan_id: int = 0) -> dict | None:
     rng = rng or random.Random()
     used = recent_ids() if used is None else used
-    chosen = pick(kind, rng, used)
-    if len(chosen) < 2:
+    if kind not in KINDS:
+        kind = _kind(rng)
+    chosen = pick(kind, rng, used, *neighbours(at, plan_id))
+    if not chosen or (kind != "spotlight" and len(chosen) < 2):
         return None
     if kind == "cross" and len({group_of(p.get("category") or "") for p in chosen}) < 3:
         kind = "showcase"
@@ -665,22 +741,33 @@ def plan_one(kind: str, at: datetime, rng: random.Random | None = None, used: se
         kind = "showcase"
     fs = [facts(p) for p in chosen]
     opening = _opening(kind, rng)
-    slides = build_slides(kind, fs, rng, opening)
-    title, description, tags = write_details(kind, fs, rng)
+    if opening in ("fact", "warning") and kind in ("showcase", "compare"):   # start with a product it fits
+        fs.sort(key=lambda f: not hooks.choices(opening, kind, f))
+    if opening in ("fact", "warning") and not hooks.choices(opening, kind, fs[0]):
+        opening = "question"
+    slides = build_slides(kind, fs, rng, opening, set(_recent("hook", 16)))
+    hook = slides[0]["lines"][0] if slides[0].get("hook") else ""
+    title, title_tpl = write_title(kind, fs, rng, opening, hook)
+    description, tags = write_details(kind, fs)
+    style = _style(rng, at)
     return {"kind": kind, "product_ids": [f["id"] for f in fs], "slides": slides, "per": per_for(len(slides)),
-            "opening": opening,
+            "opening": opening, "hook": hook, "title_tpl": title_tpl, "look": style["look"], "style": style,
             "title": title, "description": description, "tags": tags, "music": _music(rng, last_music),
             "slot_at": db.iso(at.astimezone(timezone.utc)), "lang": lang.valid(language) if language else lang_for(at)}
+
+
+def _look_cols(p: dict) -> tuple:
+    return p.get("look") or "", json.dumps(p.get("style") or {}), p.get("hook") or "", p.get("title_tpl") or ""
 
 
 def _insert(p: dict) -> int:
     with db.connect() as c:
         return c.execute(
             "INSERT INTO auto_plan(kind,product_ids,slides,per,title,description,tags,music,slot_at,status,created_at,"
-            "lang,opening) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "lang,opening,look,style,hook,title_tpl) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (p["kind"], json.dumps(p["product_ids"]), json.dumps(p["slides"]), p["per"], p["title"], p["description"],
              json.dumps(p["tags"]), p["music"], p["slot_at"], "planned", db.iso(), p.get("lang") or "en",
-             p.get("opening") or "")).lastrowid
+             p.get("opening") or "", *_look_cols(p))).lastrowid
 
 
 def _end_of_tomorrow() -> datetime:
@@ -726,14 +813,14 @@ def replan(plan_id: int, kind: str = "", language: str = "") -> None:
     kind = kind if kind in KINDS else r["kind"]
     used = recent_ids() | set(json.loads(r["product_ids"]))
     p = plan_one(kind, datetime.fromisoformat(r["slot_at"]), used=used, last_music=r["music"],
-                 language=language or r["lang"] or "en")
+                 language=language or r["lang"] or "en", plan_id=plan_id)
     if not p:
         raise ValueError("No other products to choose from")
     with db.connect() as c:
         c.execute("UPDATE auto_plan SET kind=?,product_ids=?,slides=?,per=?,title=?,description=?,tags=?,music=?,"
-                  "lang=?,opening=? WHERE id=?", (p["kind"], json.dumps(p["product_ids"]), json.dumps(p["slides"]),
+                  "lang=?,opening=?,look=?,style=?,hook=?,title_tpl=? WHERE id=?", (p["kind"], json.dumps(p["product_ids"]), json.dumps(p["slides"]),
                                                   p["per"], p["title"], p["description"], json.dumps(p["tags"]),
-                                                  p["music"], p["lang"], p["opening"], plan_id))
+                                                  p["music"], p["lang"], p["opening"], *_look_cols(p), plan_id))
 
 
 def change(plan_id: int, kind: str, language: str) -> None:
@@ -806,7 +893,7 @@ def start(plan_id: int) -> int:
         r = _row(plan_id)
     vid = nonai.create(r["title"], r["description"], ",".join(json.loads(r["tags"])), json.loads(r["slides"]), [],
                        r["music"], int(r["per"]), language=r["lang"] or "en", voice=True, hook=True,
-                       target=TARGET_SECONDS + 2)
+                       target=TARGET_SECONDS + 2, style=json.loads(r["style"] or "{}"))
     with db.connect() as c:
         c.execute("UPDATE auto_plan SET status='making', video_id=?, hold='' WHERE id=?", (vid, plan_id))
     return vid
@@ -1004,6 +1091,11 @@ async def tick() -> None:
     if not db.get_setting("auto_clean_21dec"):   # his ask (21 Dec 2026): clean the plan once after the changes
         db.set_setting("auto_clean_21dec", True)
         clean_and_replan()
+    if not db.get_setting("auto_variety_31dec"):   # his ask (31 Dec 2026): waiting videos again in the new style
+        db.set_setting("auto_variety_31dec", True)
+        if str(db.get_setting("auto_kinds")).replace(" ", "") == "showcase,cross,showcase,cross":
+            db.set_setting("auto_kinds", ", ".join([MIX] * 4))     # the old standard, not a choice of his
+        clean_and_replan("Made again in the new style (more variety)")
     if not db.get_setting("auto_cellfmt_fix"):   # planned before the cell format fix: plan those again (not made ones)
         db.set_setting("auto_cellfmt_fix", True)
         with db.connect() as c:
@@ -1226,7 +1318,8 @@ def view() -> dict[str, Any]:
         r["music_label"] = track_names.get(r["music"], r["music"])
         r["lang_name"] = lang.name(r.get("lang") or "en")
         r["opening_label"] = (r.get("opening") or "").capitalize()
-        r["seconds"] = len(json.loads(r["slides"])) * int(r["per"]) + int(slideshow.END_SECONDS)
+        r["look_label"] = looks.LOOKS[r["look"]].name if r.get("look") in looks.LOOKS else ""
+        r["seconds"] = total_seconds(json.loads(r["slides"]), int(r["per"]))
         r["post"] = posts.get(r.get("video_id"))
         slides = json.loads(r["slides"])
         r["shows"] = [{"lines": [x for x in (sl.get("lines") or []) if x], "price": sl.get("price") or "",

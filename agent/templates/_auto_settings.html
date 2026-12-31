@@ -7,7 +7,7 @@
   <div>
     <label>Video type and language for each post time</label>
     {% for t, kind, lg in auto.slot_kinds %}<div class="slotrow"><span style="min-width:60px">{{ t }}</span>
-      <select name="kinds">{% for k, name in auto.kind_names.items() %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ name }}</option>{% endfor %}</select>
+      <select name="kinds"><option value="mix" {{ 'selected' if kind == 'mix' }}>Change every time</option>{% for k, name in auto.kind_names.items() %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ name }}</option>{% endfor %}</select>
       <select name="langs">{% for l in auto.langs %}<option value="{{ l.code }}" {{ 'selected' if l.code == lg }}>{{ l.name }}</option>{% endfor %}
         <option value="{{ auto.rotate }}" {{ 'selected' if lg == auto.rotate }}>Rotate regional (new one each day)</option></select></div>{% endfor %}
     <ul class="muted small">{% for k, name in auto.kind_names.items() %}<li><b>{{ name }}</b>: {{ auto.kind_help[k] }}</li>{% endfor %}</ul>

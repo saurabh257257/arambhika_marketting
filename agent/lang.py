@@ -124,6 +124,9 @@ Also return:
   product names in English letters.
 - hashtags: 3 to 5 short hashtags (without #) that {lang_name}-speaking buyers would search, in {lang_name} script
   or common English trade words; no spaces inside a hashtag.
+Hook: the first picture must stop people from scrolling. When its line 1 is a question or a surprising fact, keep it
+that way in {lang_name}, short and punchy, and say it out loud first. A picture that asks people to guess a price: say
+only the question (the countdown and the price are on the screen).
 Rules: never mention a price, rate, discount or money (the price is shown on screen separately, exactly as the
 website lists it). Do not invent facts, sizes or claims: use only what the lines say. Keep sizes and units (mm, AWG,
 18650) exactly as given. Never say how many parts or products there are (a battery pack uses many more parts than

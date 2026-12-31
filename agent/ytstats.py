@@ -13,7 +13,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from . import config, db, lang, nonai, youtube
+from . import config, db, lang, looks, nonai, youtube
 
 log = logging.getLogger("agent.ytstats")
 
@@ -40,6 +40,7 @@ DIMENSIONS = [   # (key, heading)
     ("kind", "Video type"),
     ("slot", "Post time (IST)"),
     ("opening", "Opening (first 2 s)"),
+    ("look", "Design"),
     ("music", "Music"),
     ("premium", "Premium product in it"),
 ]
@@ -124,7 +125,7 @@ def rows() -> list[dict]:
     init()
     with db.connect() as c:
         out = [dict(r) for r in c.execute(
-            "SELECT s.*, a.kind, a.lang, a.slot_at, a.opening, a.music, a.slides, a.title FROM auto_stats s "
+            "SELECT s.*, a.kind, a.lang, a.slot_at, a.opening, a.look, a.music, a.slides, a.title FROM auto_stats s "
             "JOIN auto_plan a ON a.video_id=s.video_id ORDER BY s.posted_at DESC")]
     for r in out:
         slides = json.loads(r.pop("slides") or "[]")
@@ -142,6 +143,8 @@ def _label(dim: str, value: str) -> str:
         return KINDS.get(value, value)
     if dim == "music":
         return {k: name for k, name, _ in nonai.TRACKS}.get(value, value or "-")
+    if dim == "look":
+        return looks.LOOKS[value].name if value in looks.LOOKS else "Before 31 Dec"
     if dim == "opening":
         return (value or "old (none)").capitalize()
     return value

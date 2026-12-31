@@ -435,9 +435,117 @@ def funky_bounce() -> None:
     tr.save("10-funky-bounce")
 
 
+def flute(f: float, dur: float) -> np.ndarray:
+    """A soft flute-like tone with a little wobble."""
+    return tone(f, dur, (1.0, 0.18, 0.06), (0.03, 0.08, 0.8, 0.08), vib=0.012)
+
+
+def bell(f: float, dur: float) -> np.ndarray:
+    n = int(max(0.5, dur) * SR)
+    t = np.arange(n) / SR
+    w = sum(a * np.sin(2 * np.pi * f * k * t) * np.exp(-t * d) for k, a, d in ((1, 1, 5), (2.76, 0.35, 9), (5.4, 0.15, 14)))
+    return w.astype(np.float32)
+
+
+def square(f: float, dur: float) -> np.ndarray:
+    """Old video game sound."""
+    n = int(dur * SR)
+    t = np.arange(n) / SR
+    w = sum(np.sin(2 * np.pi * f * k * t) / k for k in (1, 3, 5, 7))
+    return (w * 0.7 * env(n, 0.004, 0.05, 0.6, min(0.05, dur / 3))).astype(np.float32)
+
+
+def garba_night() -> None:
+    """Garba-style: rolling dhol, claps between the beats and a flute-like tune."""
+    bpm = 116; beat = 60 / bpm; bar = 4 * beat
+    prog = [chord("G", "maj", 2), chord("G", "maj", 2), chord("C"), chord("D", "maj", 3)]
+    tr = Track()
+    lo, hi, cl = dhol(False), dhol(True), clap()
+    t = 0.0
+    while t < LENGTH:
+        for p, h in [(0, 0), (0.5, 1), (0.75, 1), (1, 0), (1.5, 1), (2, 0), (2.5, 1), (2.75, 1), (3, 0), (3.25, 1), (3.5, 1)]:
+            tr.add(hi if h else lo, t + p * beat, 0.42 if h else 0.95, pan=0.2 if h else 0)
+        for p in (0.5, 1.5, 2.5, 3.5):
+            tr.add(cl, t + p * beat, 0.4, pan=-0.2)
+        t += bar
+    tune = "D5 G5 G5 A5 B5 - A5 G5 A5 B5 C6 B5 A5 - G5 . B5 B5 A5 G5 A5 - G5 E5 D5 E5 G5 A5 G5 - - ."
+    melody(tr, tune, bar, LENGTH, beat / 2, 0.4, inst=flute)
+    melody(tr, tune, bar, LENGTH, beat / 2, 0.16, inst=lambda f, d: pluck(f, max(0.2, d), 0.8), pan=0.3)
+    bass(tr, [p[0] / 2 for p in prog], bar, 0, LENGTH, 4, 0.36)
+    pad(tr, prog, bar, 0, LENGTH, 0.12)
+    tr.save("11-garba-night")
+
+
+def trap_bounce() -> None:
+    """Deep long bass drum, a clap on beat 3, fast hats with rolls and a dark bell tune."""
+    bpm = 140; beat = 60 / bpm; bar = 4 * beat
+    roots = [hz("A1"), hz("A1"), hz("F1"), hz("G1")]
+    tr = Track()
+    k, c, h = kick(), clap(), noise_hit(0.04, 90)
+    t, i = 0.0, 0
+    while t < LENGTH:
+        f = roots[i % 4]
+        for p, d in ((0, 1.4), (1.5, 0.45), (2.5, 1.4)):
+            tr.add(k, t + p * beat, 0.9)
+            tr.add(tone(f, beat * d, (1, 0.6, 0.35, 0.2), (0.004, 0.2, 0.7, 0.08)), t + p * beat, 0.6)
+        tr.add(c, t + 2 * beat, 0.75)
+        for q in range(16):
+            tr.add(h, t + q * beat / 4, 0.24 if q % 2 == 0 else 0.12, pan=0.25)
+        if i % 2:
+            for q in range(6):
+                tr.add(h, t + 3 * beat + q * beat / 6, 0.2, pan=-0.3)
+        t += bar
+        i += 1
+    tune = "A5 . C6 . E6 . D6 C6 . . B5 . C6 . A5 . A5 . C6 . F6 . E6 D6 . . C6 . B5 . G5 ."
+    melody(tr, tune, 0, LENGTH, beat / 2, 0.38, inst=bell, pan=0.1)
+    pad(tr, [chord("A", "min", 3), chord("A", "min", 3), chord("F", octave=3), chord("G", octave=3)], bar, 0, LENGTH, 0.14)
+    tr.save("12-trap-bounce")
+
+
+def retro_arcade() -> None:
+    """Playful old video game tune over a dance beat."""
+    bpm = 128; beat = 60 / bpm; bar = 4 * beat
+    prog = [chord("C"), chord("A", "min", 2), chord("F", octave=2), chord("G", octave=2)]
+    tr = Track()
+    four_floor(tr, bpm, 0, LENGTH, 0.9)
+    t, i = 0.0, 0
+    while t < LENGTH:   # quick broken chords
+        notes = prog[i % 4]
+        for q in range(16):
+            tr.add(square(notes[q % len(notes)] * 2, beat / 4 * 0.8), t + q * beat / 4, 0.1, pan=0.4 if q % 2 else -0.4)
+        t += bar
+        i += 1
+    tune = "C6 E6 G6 E6 C6 . D6 E6 A5 C6 E6 C6 A5 . B5 C6 F5 A5 C6 A5 F6 . E6 D6 G5 B5 D6 G6 F6 E6 D6 ."
+    melody(tr, tune, 0, LENGTH, beat / 2, 0.26, inst=square)
+    bass(tr, [p[0] / 2 for p in prog], bar, 0, LENGTH, 8, 0.4)
+    tr.save("13-retro-arcade")
+
+
+def street_beat() -> None:
+    """Slow heavy hip-hop beat with a plucked sitar-style tune."""
+    bpm = 96; beat = 60 / bpm; bar = 4 * beat
+    prog = [chord("D", "min", 2), chord("D", "min", 2), chord("A#", "maj", 2), chord("C", "maj", 2)]
+    tr = Track()
+    k, c, h = kick(0.45), clap(), noise_hit(0.05, 60)
+    t = 0.0
+    while t < LENGTH:
+        for p in (0, 0.75, 2.25, 2.5):
+            tr.add(k, t + p * beat, 1.0 if p in (0, 2.5) else 0.7)
+        for p in (1, 3):
+            tr.add(c, t + p * beat, 0.7)
+        for q in range(8):
+            tr.add(h, t + q * beat / 2 + (0.03 if q % 2 else 0), 0.2, pan=0.2)
+        t += bar
+    tune = "D5 . F5 G5 A5 . G5 F5 D5 . C5 D5 . . A4 . D5 . F5 G5 A5 C6 A5 G5 F5 . G5 F5 D5 - - ."
+    melody(tr, tune, 0, LENGTH, beat / 2, 0.5, inst=lambda f, d: pluck(f, max(0.3, d * 1.7), 0.95), pan=0.12)
+    bass(tr, [p[0] / 2 for p in prog], bar, 0, LENGTH, 4, 0.5)
+    pad(tr, prog, bar, 0, LENGTH, 0.12)
+    tr.save("14-street-beat")
+
+
 if __name__ == "__main__":
     which = sys.argv[1:]
     for fn in (bright_business, calm_factory, tech_pulse, warm_acoustic, rising_story, desi_dhol, pop_hook,
-               tabla_groove, power_drive, funky_bounce):
+               tabla_groove, power_drive, funky_bounce, garba_night, trap_bounce, retro_arcade, street_beat):
         if not which or fn.__name__ in which:
             fn()
