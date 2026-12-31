@@ -18,6 +18,7 @@ def ready(monkeypatch):
     autovideo.init()
     instagram.forget_cache()
     monkeypatch.setattr(instagram, "POLL_SECONDS", 0)
+    monkeypatch.setattr(instagram, "TRY_WAIT", 0)
     db.set_setting("login_required", False)
 
 
@@ -110,7 +111,7 @@ def test_post_reel_failures(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="not connected"):
         asyncio.run(instagram.post_reel(f, "x"))
     _connect()
-    for states, why in ((["ERROR"], "could not process"), (["IN_PROGRESS"] * 5, "too long")):
+    for states, why in ((["ERROR"] * 3, "could not process"), (["IN_PROGRESS"] * 5, "too long")):
         calls = _meta(monkeypatch, states=states)
         with pytest.raises(RuntimeError, match=why):
             asyncio.run(instagram.post_reel(f, "x"))
@@ -122,6 +123,40 @@ def test_post_reel_failures(monkeypatch, tmp_path):
     _meta(monkeypatch, error={"code": 190, "message": "expired"})
     with pytest.raises(RuntimeError, match="Paste a new Instagram token"):
         asyncio.run(instagram.post_reel(f, "x"))
+
+
+def test_failed_upload_is_tried_again_and_says_why(monkeypatch, tmp_path):
+    _connect()
+    f = tmp_path / "v.mp4"
+    f.write_bytes(b"video")
+
+    def run(bad):
+        """The first `bad` uploads are refused the way Meta's upload server does it."""
+        calls = _meta(monkeypatch, states=["FINISHED"] * 3)
+        client, left = instagram.httpx.AsyncClient, [bad]
+
+        def make(**kw):
+            c = client(**kw)
+            real = c.post
+
+            async def post(url, **k):
+                if "rupload" in url and left[0]:
+                    left[0] -= 1
+                    return httpx.Response(400, json={"debug_info": {"type": "ProcessingFailedError", "message": "bad part"}})
+                return await real(url, **k)
+            c.post = post
+            return c
+        monkeypatch.setattr(instagram.httpx, "AsyncClient", make)
+        return calls
+    calls = run(2)
+    assert asyncio.run(instagram.post_reel(f, "hello")).startswith("https://")
+    boxes = [parse_qs(c.content.decode()) for c in calls if c.url.path.endswith("/media")]
+    assert ["thumb_offset" in b for b in boxes] == [True, True, False]
+    assert sum(c.url.path.endswith("/media_publish") for c in calls) == 1        # never public twice
+    calls = run(3)
+    with pytest.raises(RuntimeError, match="ProcessingFailedError bad part"):
+        asyncio.run(instagram.post_reel(f, "hello"))
+    assert not any(c.url.path.endswith("/media_publish") for c in calls)
 
 
 def test_youtube_post_also_goes_on_instagram_once(monkeypatch):
