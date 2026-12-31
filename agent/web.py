@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, PlainTe
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
+from markupsafe import Markup
 
 from . import (auth, autovideo, ytstats, lang, tts, brain, cardmaker, config, core, costs, db, faces, guard, instagram, jobs, tools, library, media, nonai, slideshow, replies, studio, thumbs, video, whatsapp,
                website, youtube, ytmeta, zoho)
@@ -71,6 +73,15 @@ def _wa_html(text: str):
 
 
 templates.env.filters["wa"] = _wa_html
+
+
+@functools.lru_cache
+def _design_file(name: str) -> Markup:
+    """Our own CSS or script, to put inside the page."""
+    return Markup((HERE / "static" / name).read_text(encoding="utf-8") + "\n")
+
+
+templates.env.globals["design_file"] = _design_file
 
 
 def version() -> str:
@@ -242,7 +253,9 @@ async def timing(request: Request, call_next):
     if took > 2 and not path.startswith(("/webhook/", "/static/")) and request.method == "GET":
         db.log("system", f"Slow page {path}: {took:.1f}s")
     if path.startswith("/static/"):
-        response.headers["Cache-Control"] = "public, max-age=604800"
+        # Never let a browser keep a failed answer, or the page stays unstyled for a week.
+        ok = response.status_code in (200, 206, 304)
+        response.headers["Cache-Control"] = "public, max-age=604800" if ok else "no-store"
     return response
 
 

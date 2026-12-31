@@ -278,3 +278,22 @@ def test_reset_code_dies_after_wrong_tries():
     for _ in range(auth.RESET_MAX_TRIES):
         assert not auth.use_reset_code("12345678" if code != "12345678" else "87654321")
     assert not auth.use_reset_code(code)
+
+
+def test_design_files_failed_answer_is_not_cached():
+    from fastapi.testclient import TestClient
+    from agent import web
+    with TestClient(web.app, base_url="https://testserver") as client:
+        assert "max-age=604800" in client.get("/static/style.css").headers["cache-control"]
+        assert client.get("/static/missing.css").headers["cache-control"] == "no-store"
+
+
+def test_design_is_inside_the_page():
+    """Browser add-ons can empty files from an "ads." address, so pages must not need separate CSS files."""
+    from fastapi.testclient import TestClient
+    from agent import web
+    db.set_setting("login_required", "")
+    with TestClient(web.app, base_url="https://testserver") as client:
+        for path in ("/architecture", "/login"):
+            page = client.get(path).text
+            assert "stylesheet" not in page and "--brand:#0f766e" in page
