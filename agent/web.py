@@ -1616,6 +1616,14 @@ async def costs_save(droplet_monthly_usd: float = Form(12), usd_to_inr: float = 
     return back("/costs", "Saved")
 
 
+# ----- architecture -----
+
+@app.get("/architecture", response_class=HTMLResponse)
+async def architecture_page(request: Request):
+    """What is connected to what, and whose account each part uses. Fixed text, no keys."""
+    return render(request, "architecture.html")
+
+
 # ----- settings -----
 
 @app.get("/settings", response_class=HTMLResponse)

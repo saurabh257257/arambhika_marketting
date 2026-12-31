@@ -15,6 +15,7 @@
    else 'youtube' if path.startswith(('/youtube','/videos'))
    else 'kb' if path.startswith(('/kb','/products'))
    else 'costs' if path.startswith('/costs')
+   else 'arch' if path.startswith('/architecture')
    else 'more' %}
 {% set subnav = {
   'chats': [('/chats','All chats'), ('/questions','Questions'), ('/approvals','Waiting for you'), ('/leads','Leads')],
@@ -22,6 +23,7 @@
   'kb': [('/kb','Details'), ('/kb/products','Products')],
   'images': [],
   'costs': [],
+  'arch': [],
   'more': [('/alerts','Alerts'), ('/settings','Settings'), ('/keys','Keys'), ('/activity','Activity log')],
 }[section] %}
 <body class="sec-{{ section }}">
@@ -33,6 +35,7 @@
     <a href="/images/card" class="n-images {{ 'on' if section == 'images' }}">Product<span class="wide"> image</span></a>
     <a href="/kb" class="n-kb {{ 'on' if section == 'kb' }}">Knowledge<span class="wide"> base</span></a>
     <a href="/costs" class="n-costs {{ 'on' if section == 'costs' }}">Costs</a>
+    <a href="/architecture" class="n-arch {{ 'on' if section == 'arch' }}"><span>Arch<span class="wide">itecture</span></span></a>
   </nav>
   <a class="icon {{ 'on' if path == '/alerts' }}" href="/alerts" title="Alerts">🔔<b class="pill" id="bell-count" {% if not unseen %}hidden{% endif %}>{{ unseen }}</b></a>
   <a class="icon {{ 'on' if section == 'more' and path != '/alerts' }}" href="/settings" title="Settings and keys">⚙️</a>
