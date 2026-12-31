@@ -644,9 +644,7 @@ def compose(slides: list[Slide], t: float) -> Image.Image:
     """The middle area at time t, with the transition between two slides when t is near a boundary."""
     i = max(0, min(len(slides) - 1, next((k for k, s in enumerate(slides) if t < s.start + s.length), len(slides) - 1)))
     cur = slides[i]
-    half = TRANSITION / 2
-    if i == 0 and t < 0.3:                                 # opening flash
-        return flash(cur.frame(t), 1 - t / 0.3)
+    half = TRANSITION / 2      # no flash at the very start: apps show the first frame as the cover, it must not be white
     if i + 1 < len(slides) and t > cur.start + cur.length - half:
         nxt, kind = slides[i + 1], TRANSITIONS[i % len(TRANSITIONS)]
         a_slide, b_slide, p = cur, nxt, (t - (cur.start + cur.length - half)) / TRANSITION

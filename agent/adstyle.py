@@ -540,7 +540,7 @@ def build(plan: Plan, video: Path, work: Path, out: Path) -> list[str]:
             add_layer(img, f"measure{i}", mx, my, f.at, fade=0.8)
     for i, (a, b, text) in enumerate(plan.captions):
         add_layer(draw_caption(text), f"cap{i}", CAPTION[0], CAPTION[1], a, b, fade=0.15)
-    chains.append(f"[{last}]fade=t=in:st=0:d=0.4:color=white,format=yuv420p[vout]")
+    chains.append(f"[{last}]format=yuv420p[vout]")   # no fade from white: the first frame can become the cover
     graph = ";".join(chains)
     (work / "graph.txt").write_text(graph)   # kept for debugging
     # Inline graph: -filter_complex_script was removed in newer ffmpeg (7.1+), the graph is only a few KB.
