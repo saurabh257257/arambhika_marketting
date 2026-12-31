@@ -4,15 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Arambhika Agent{% endblock %}</title>
-<script>
-// A design file that failed to load (short network drop, server update) is asked for again, 3 times at most.
-function cssRetry(l){var n=+(l.dataset.n||0)+1;if(n>3)return;l.dataset.n=n;
-  setTimeout(function(){l.href=l.href.split('&retry=')[0]+'&retry='+Date.now()},n*1500)}
-</script>
-<link rel="stylesheet" href="/static/style.css?v={{ version }}" onerror="cssRetry(this)">
-<link rel="stylesheet" href="/static/simple.css?v={{ version }}" onerror="cssRetry(this)">
-<link rel="stylesheet" href="/static/pro.css?v={{ version }}" onerror="cssRetry(this)">
-<link rel="stylesheet" href="/static/colors.css?v={{ version }}" onerror="cssRetry(this)">
+{# Inside the page, not as separate files: some browser add-ons empty files that come from an "ads." address. #}
+<style>{{ design_file("style.css") }}{{ design_file("simple.css") }}{{ design_file("pro.css") }}{{ design_file("colors.css") }}</style>
 </head>
 {% set path = request.url.path %}
 {% set section = 'chats' if path.startswith(('/chats','/approvals','/leads','/questions'))
@@ -53,6 +46,6 @@ function cssRetry(l){var n=+(l.dataset.n||0)+1;if(n>3)return;l.dataset.n=n;
 <main>{% block body %}{% endblock %}</main>
 <footer>{{ ist_now() }} · All times are India time (IST) · Version {{ version }} · Replies to: {{ 'everyone' if settings.audience == 'everyone' else 'test numbers only' }}
   {% if settings.login_required %}<form method="post" action="/logout" class="inline"><button class="link">Log out</button></form>{% endif %}</footer>
-<script src="/static/app.js?v={{ version }}"></script>
+<script>{{ design_file("app.js") }}</script>
 </body>
 </html>
