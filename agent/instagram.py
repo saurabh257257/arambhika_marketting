@@ -7,6 +7,7 @@ it never needs a public link.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from pathlib import Path
@@ -21,6 +22,8 @@ UPLOAD = f"https://rupload.facebook.com/ig-api-upload/{VERSION}"
 CAPTION_MAX = 2200
 HASHTAGS = 5               # a few exact ones; the long YouTube list looks like spam on Instagram
 COVER_MS = 1500            # the cover is this moment of the video: picture and all text are in, before the first change
+UPLOAD_TRIES = 3           # Instagram can refuse a good file and take the same one minutes later (31 Dec 2026)
+RETRY_SECONDS = 20
 POLL_SECONDS = 60          # Meta asks for one check a minute, for at most 5 minutes
 POLL_TIMES = 5
 _cache: dict[str, tuple[float, dict]] = {}
@@ -49,6 +52,26 @@ def _data(r: httpx.Response) -> dict:
             raise RuntimeError("Instagram sign-in stopped working. Paste a new Instagram token on the Keys page.")
         raise RuntimeError(err.get("error_user_msg") or err.get("message") or f"Instagram error {r.status_code}")
     return data
+
+
+def _upload_problem(r: httpx.Response) -> str:
+    """Why Instagram refused the video file ("" when it took it). This server answers in its own shape:
+    {"debug_info": {"type", "message"}}, where message can be JSON again."""
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    data = data if isinstance(data, dict) else {}
+    if r.status_code < 400 and data.get("success"):
+        return ""
+    info = data.get("debug_info") or data.get("error") or data
+    why = (info.get("message") or info.get("type") or "") if isinstance(info, dict) else str(info)
+    try:
+        inner = json.loads(why)
+        why = (inner.get("error") or {}).get("message") or why
+    except (ValueError, AttributeError):
+        pass
+    return f"Instagram did not accept the video file: {why or 'no reason given'} (code {r.status_code})"[:300]
 
 
 def forget_cache() -> None:
@@ -88,14 +111,19 @@ async def post_reel(path: Path, text: str) -> str:
     """Upload and publish one Reel. Returns its link (or its media ID when Instagram gives no link)."""
     acc = await account()
     async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=30)) as client:
-        r = await client.post(f"{API}/{acc['id']}/media", headers=_headers(), data={
-            "media_type": "REELS", "upload_type": "resumable", "caption": text, "share_to_feed": "true",
-            "thumb_offset": str(COVER_MS)})   # without it Instagram uses the very first frame
-        box = _data(r)["id"]
-        r = await client.post(f"{UPLOAD}/{box}", content=path.read_bytes(), headers={
-            **_headers("OAuth"), "offset": "0", "file_size": str(path.stat().st_size)})
-        if not _data(r).get("success"):
-            raise RuntimeError("Instagram did not accept the video file")
+        for left in range(UPLOAD_TRIES - 1, -1, -1):   # nothing is public yet, so a new try can not post twice
+            r = await client.post(f"{API}/{acc['id']}/media", headers=_headers(), data={
+                "media_type": "REELS", "upload_type": "resumable", "caption": text, "share_to_feed": "true",
+                "thumb_offset": str(COVER_MS)})   # without it Instagram uses the very first frame
+            box = _data(r)["id"]
+            r = await client.post(f"{UPLOAD}/{box}", content=path.read_bytes(), headers={
+                **_headers("OAuth"), "offset": "0", "file_size": str(path.stat().st_size)})
+            problem = _upload_problem(r)
+            if not problem:
+                break
+            if not left:
+                raise RuntimeError(problem)
+            await asyncio.sleep(RETRY_SECONDS)
         for _ in range(POLL_TIMES):
             await asyncio.sleep(POLL_SECONDS)
             r = await client.get(f"{API}/{box}", params={"fields": "status_code,status"}, headers=_headers())

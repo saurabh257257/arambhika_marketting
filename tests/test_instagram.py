@@ -18,6 +18,7 @@ def ready(monkeypatch):
     autovideo.init()
     instagram.forget_cache()
     monkeypatch.setattr(instagram, "POLL_SECONDS", 0)
+    monkeypatch.setattr(instagram, "RETRY_SECONDS", 0)
     db.set_setting("login_required", False)
 
 
@@ -39,8 +40,8 @@ def _when(**delta):
     return (db.now() + timedelta(**delta)).astimezone(config.TZ).strftime("%Y-%m-%dT%H:%M")
 
 
-def _meta(monkeypatch, states=("IN_PROGRESS", "FINISHED"), accounts=1, permalink=True, error=None):
-    calls, states = [], list(states)
+def _meta(monkeypatch, states=("IN_PROGRESS", "FINISHED"), accounts=1, permalink=True, error=None, refuse=0):
+    calls, states, refused = [], list(states), []
 
     def handler(req):
         calls.append(req)
@@ -49,6 +50,10 @@ def _meta(monkeypatch, states=("IN_PROGRESS", "FINISHED"), accounts=1, permalink
             return httpx.Response(400, json={"error": error})
         if path.endswith("/assigned_instagram_accounts"):
             return httpx.Response(200, json={"data": [{"id": f"17{i}", "username": f"acc{i}"} for i in range(accounts)]})
+        if req.url.host == "rupload.facebook.com" and len(refused) < refuse:
+            refused.append(1)
+            return httpx.Response(400, json={"debug_info": {"retriable": False, "type": "ProcessingFailedError",
+                                                            "message": '{"success":false,"error":{"message":"bad file"}}'}})
         if req.url.host == "rupload.facebook.com":
             return httpx.Response(200, json={"success": True})
         if path.endswith("/media"):
@@ -122,6 +127,20 @@ def test_post_reel_failures(monkeypatch, tmp_path):
     _meta(monkeypatch, error={"code": 190, "message": "expired"})
     with pytest.raises(RuntimeError, match="Paste a new Instagram token"):
         asyncio.run(instagram.post_reel(f, "x"))
+
+
+def test_refused_upload_is_tried_again_and_says_why(monkeypatch, tmp_path):
+    _connect()
+    f = tmp_path / "v.mp4"
+    f.write_bytes(b"video")
+    calls = _meta(monkeypatch, refuse=1)
+    assert asyncio.run(instagram.post_reel(f, "x")).endswith("/reel/abc/")
+    assert sum(c.url.path.endswith("/media") for c in calls) == 2        # a fresh container for the second try
+    assert sum(c.url.path.endswith("/media_publish") for c in calls) == 1
+    calls = _meta(monkeypatch, refuse=9)
+    with pytest.raises(RuntimeError, match="bad file .code 400"):
+        asyncio.run(instagram.post_reel(f, "x"))
+    assert not any(c.url.path.endswith("/media_publish") for c in calls)
 
 
 def test_youtube_post_also_goes_on_instagram_once(monkeypatch):
