@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 
-from . import config
+from . import config, db
 
 VERSION = "v27.0"
 API = f"https://graph.facebook.com/{VERSION}"
@@ -23,6 +23,12 @@ HASHTAGS = 5               # a few exact ones; the long YouTube list looks like 
 COVER_MS = 1500            # the cover is this moment of the video: picture and all text are in, before the first change
 POLL_SECONDS = 60          # Meta asks for one check a minute, for at most 5 minutes
 POLL_TIMES = 5
+TRIES = (True, True, False)   # nothing is public before media_publish, so a failed upload is tried again; last without cover
+TRY_WAIT = 20
+
+
+class TryAgain(RuntimeError):
+    """The Reel is not public and a new upload may work."""
 _cache: dict[str, tuple[float, dict]] = {}
 
 
@@ -45,6 +51,9 @@ def _data(r: httpx.Response) -> dict:
     err = data.get("error") if isinstance(data, dict) else None
     if r.status_code >= 400 or err:
         err = err if isinstance(err, dict) else {}
+        info = data.get("debug_info") if isinstance(data, dict) else None    # how the upload server says why
+        if isinstance(info, dict) and info.get("message"):
+            raise RuntimeError(f"Instagram error {r.status_code}: {info.get('type') or ''} {info['message']}"[:300])
         if err.get("code") == 190:
             raise RuntimeError("Instagram sign-in stopped working. Paste a new Instagram token on the Keys page.")
         raise RuntimeError(err.get("error_user_msg") or err.get("message") or f"Instagram error {r.status_code}")
@@ -84,28 +93,43 @@ def caption(title: str, description: str, tags: list[str]) -> str:
     return "\n\n".join(x for x in (text[:CAPTION_MAX - len(line) - 2].rstrip(), line) if x)
 
 
-async def post_reel(path: Path, text: str) -> str:
-    """Upload and publish one Reel. Returns its link (or its media ID when Instagram gives no link)."""
-    acc = await account()
-    async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=30)) as client:
-        r = await client.post(f"{API}/{acc['id']}/media", headers=_headers(), data={
-            "media_type": "REELS", "upload_type": "resumable", "caption": text, "share_to_feed": "true",
-            "thumb_offset": str(COVER_MS)})   # without it Instagram uses the very first frame
-        box = _data(r)["id"]
+async def _upload(client: httpx.AsyncClient, acc: str, path: Path, text: str, cover: bool) -> str:
+    """Send the video and wait until Instagram has processed it. Not public yet. Returns the container id."""
+    form = {"media_type": "REELS", "upload_type": "resumable", "caption": text, "share_to_feed": "true"}
+    if cover:
+        form["thumb_offset"] = str(COVER_MS)   # without it Instagram uses the very first frame
+    box = _data(await client.post(f"{API}/{acc}/media", headers=_headers(), data=form))["id"]
+    try:
         r = await client.post(f"{UPLOAD}/{box}", content=path.read_bytes(), headers={
             **_headers("OAuth"), "offset": "0", "file_size": str(path.stat().st_size)})
         if not _data(r).get("success"):
             raise RuntimeError("Instagram did not accept the video file")
-        for _ in range(POLL_TIMES):
-            await asyncio.sleep(POLL_SECONDS)
-            r = await client.get(f"{API}/{box}", params={"fields": "status_code,status"}, headers=_headers())
-            st = _data(r)
-            if st.get("status_code") == "FINISHED":
+    except (RuntimeError, httpx.HTTPError) as e:
+        raise TryAgain(str(e) or type(e).__name__) from e
+    for _ in range(POLL_TIMES):
+        await asyncio.sleep(POLL_SECONDS)
+        r = await client.get(f"{API}/{box}", params={"fields": "status_code,status"}, headers=_headers())
+        st = _data(r)
+        if st.get("status_code") == "FINISHED":
+            return box
+        if st.get("status_code") in ("ERROR", "EXPIRED"):
+            raise TryAgain(f"Instagram could not process the video: {st.get('status') or st['status_code']}")
+    raise RuntimeError("Instagram took too long to process the video. Nothing was posted; schedule it again.")
+
+
+async def post_reel(path: Path, text: str) -> str:
+    """Upload and publish one Reel. Returns its link (or its media ID when Instagram gives no link)."""
+    acc = await account()
+    async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=30)) as client:
+        for n, cover in enumerate(TRIES, 1):
+            try:
+                box = await _upload(client, acc["id"], path, text, cover)
                 break
-            if st.get("status_code") in ("ERROR", "EXPIRED"):
-                raise RuntimeError(f"Instagram could not process the video: {st.get('status') or st['status_code']}")
-        else:
-            raise RuntimeError("Instagram took too long to process the video. Nothing was posted; schedule it again.")
+            except TryAgain as e:
+                db.log("video", f"Instagram upload try {n} of {len(TRIES)} failed: {e}")
+                if n == len(TRIES):
+                    raise
+                await asyncio.sleep(TRY_WAIT)
         r = await client.post(f"{API}/{acc['id']}/media_publish", headers=_headers(), data={"creation_id": box})
         media = _data(r)["id"]
         try:   # it is posted now: a missing link must not look like a failed post
