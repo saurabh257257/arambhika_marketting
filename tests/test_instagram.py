@@ -1,6 +1,7 @@
 """Instagram Reels: the API calls, the caption, and posting from the schedule after YouTube."""
 import asyncio
 from datetime import timedelta
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -95,6 +96,8 @@ def test_post_reel_calls(monkeypatch, tmp_path):
     assert asyncio.run(instagram.post_reel(f, "hello")) == "https://www.instagram.com/reel/abc/"
     up = next(c for c in calls if c.url.host == "rupload.facebook.com")
     assert up.headers["authorization"] == "OAuth igtok" and up.headers["file_size"] == "5" and up.content == b"video"
+    box = next(c for c in calls if c.url.path.endswith("/media"))
+    assert parse_qs(box.content.decode())["thumb_offset"] == ["1500"]   # the first frame is not a good cover
     assert sum(c.url.path.endswith("/media_publish") for c in calls) == 1
     assert not any("igtok" in str(c.url) for c in calls)   # the token never goes in an address
     _meta(monkeypatch, permalink=False)                       # posted, only the link is missing: not a failure

@@ -20,6 +20,7 @@ API = f"https://graph.facebook.com/{VERSION}"
 UPLOAD = f"https://rupload.facebook.com/ig-api-upload/{VERSION}"
 CAPTION_MAX = 2200
 HASHTAGS = 5               # a few exact ones; the long YouTube list looks like spam on Instagram
+COVER_MS = 1500            # the cover is this moment of the video: picture and all text are in, before the first change
 POLL_SECONDS = 60          # Meta asks for one check a minute, for at most 5 minutes
 POLL_TIMES = 5
 _cache: dict[str, tuple[float, dict]] = {}
@@ -88,7 +89,8 @@ async def post_reel(path: Path, text: str) -> str:
     acc = await account()
     async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=30)) as client:
         r = await client.post(f"{API}/{acc['id']}/media", headers=_headers(), data={
-            "media_type": "REELS", "upload_type": "resumable", "caption": text, "share_to_feed": "true"})
+            "media_type": "REELS", "upload_type": "resumable", "caption": text, "share_to_feed": "true",
+            "thumb_offset": str(COVER_MS)})   # without it Instagram uses the very first frame
         box = _data(r)["id"]
         r = await client.post(f"{UPLOAD}/{box}", content=path.read_bytes(), headers={
             **_headers("OAuth"), "offset": "0", "file_size": str(path.stat().st_size)})

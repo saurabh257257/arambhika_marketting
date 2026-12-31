@@ -6,7 +6,7 @@ import subprocess
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from agent import auth, db, nonai, slideshow, studio, video, youtube
+from agent import auth, db, instagram, nonai, slideshow, studio, video, youtube
 
 
 def _jpg(color=(60, 110, 160), size=(900, 700)) -> bytes:
@@ -57,7 +57,17 @@ def test_frames_have_brand_strips_text_and_transitions(tmp_path):
     assert slideshow.still(job, 6.0).getpixel((540, 900)) == (255, 255, 255)   # flash into the end card
     push = slideshow.still(job, 3.0)                                    # 1 -> 2 slides in from the right
     assert push.tobytes() != slideshow.still(job, 2.7).tobytes()
-    assert slideshow.still(job, 0.0).getpixel((540, 900)) == (255, 255, 255)   # opening flash
+    assert slideshow.still(job, 0.0).getpixel((1060, 1500)) != (255, 255, 255)  # the first frame is not blank
+
+
+def test_instagram_cover_moment_has_picture_and_all_text(tmp_path):
+    pic = tmp_path / "a.jpg"
+    pic.write_bytes(_jpg())
+    slide = {"path": str(pic), "lines": ["Nickel Strip", "8 mm", "Pure nickel"], "price": "₹99 / pc", "premium": True}
+    slides = slideshow.build({"slides": [slide, slide], "per": slideshow.MIN_PER})   # the shortest slide there is
+    at = instagram.COVER_MS / 1000
+    assert all(p.start + p.dur <= at for p in slides[0].pieces)
+    assert at < slides[0].length - slideshow.TRANSITION / 2
 
 
 def test_render_makes_vertical_video_with_music(tmp_path):
